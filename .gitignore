@@ -1,0 +1,6 @@
+mlruns/
+.venv/
+__pycache__/
+*.parquet
+data/
+.env
