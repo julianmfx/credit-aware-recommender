@@ -1,19 +1,15 @@
 """Download the RetailRocket e-commerce dataset from Kaggle into ``RAW_DIR``.
 
-Kaggle requires credentials. Variables in the worktree's ``.env`` are loaded
-first (real environment variables win), then read in this order:
-  1. ``KAGGLE_API_TOKEN`` env var (new-style API token, sent as a Bearer token)
-  2. ``KAGGLE_USERNAME`` + ``KAGGLE_KEY`` env vars
-  3. ``~/.kaggle/kaggle.json`` ({"username": ..., "key": ...})
+Kaggle requires an API token: ``KAGGLE_API_TOKEN``, read from the worktree's
+``.env`` (a real environment variable wins) and sent as a Bearer token.
 
 Usage:
-  uv run python -m recsys.download            # events.csv + category_tree.csv
-  uv run python -m recsys.download --all      # also item_properties_part{1,2}.csv
-  uv run python -m recsys.download --force    # re-download even if files exist
+  uv run recsys-download            # events.csv + category_tree.csv
+  uv run recsys-download --all      # also item_properties_part{1,2}.csv
+  uv run recsys-download --force    # re-download even if files exist
 """
 
 import argparse
-import json
 import os
 import sys
 import zipfile
@@ -32,25 +28,16 @@ EXTRA_FILES = ("item_properties_part1.csv", "item_properties_part2.csv")
 
 
 def _auth() -> dict:
-    """Return httpx kwargs (headers or auth) for Kaggle, or exit with a hint."""
+    """Return httpx kwargs carrying the Kaggle token, or exit with a hint."""
     load_dotenv(ENV_FILE, override=False)
     token = os.environ.get("KAGGLE_API_TOKEN")
     if token:
         return {"headers": {"Authorization": f"Bearer {token}"}}
 
-    user, key = os.environ.get("KAGGLE_USERNAME"), os.environ.get("KAGGLE_KEY")
-    if user and key:
-        return {"auth": (user, key)}
-
-    cred_file = Path.home() / ".kaggle" / "kaggle.json"
-    if cred_file.exists():
-        creds = json.loads(cred_file.read_text())
-        return {"auth": (creds["username"], creds["key"])}
-
     sys.exit(
-        "No Kaggle credentials found. Create a token at "
-        "https://www.kaggle.com/settings (API section), then either save "
-        "kaggle.json to ~/.kaggle/ (chmod 600) or put KAGGLE_API_TOKEN in .env."
+        "KAGGLE_API_TOKEN not found. Create a token at "
+        "https://www.kaggle.com/settings (API section) and add "
+        "KAGGLE_API_TOKEN=... to .env."
     )
 
 
