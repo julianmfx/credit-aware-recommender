@@ -65,8 +65,9 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/split.py` | `VAL_START` / `TEST_START` / `END`, `TARGETS`, `SEGMENT`; `drop_bots`, `heavy_buyers` (flag on history only), `Fold` (`history` / `window`), `folds`, `ground_truth`, `cold_item_share` | `uv run python -m recsys.split` (fold checkpoint) |
 | `src/recsys/metrics.py` | `recall_at_k`, `ndcg_at_k` (K = 10), `evaluate` (one row per ground-truth user), `summarize` (means with 95% CIs), `bootstrap_ci`, `paired_bootstrap` | `uv run python -m recsys.metrics` (sanity checkpoint) |
 | `src/recsys/recommender.py` | `Recommender` protocol: `name`, `fit(history)`, `recommend(user_ids, k)` -> `user_id`, `items`; `WithFallback(primary, fallback)` fills short lists from a second model | imported only |
-| `src/recsys/baselines.py` | `Popularity(lookback_days)` (distinct users per item), `RecentlyViewed`; `main()` scores them on the val fold with paired bootstraps and the heavy-buyer check | `uv run python -m recsys.baselines` |
-| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py` | `uv run pytest -v` |
+| `src/recsys/baselines.py` | `Popularity(lookback_days)` (distinct users per item), `RecentlyViewed`; `main()` scores the baselines and every later model on the val fold, pairs each new model against the bar, and runs the heavy-buyer check | `uv run python -m recsys.baselines` |
+| `src/recsys/item_item.py` | `ItemItem`: summed cosine over the user's history items, self-similarity removed; sparse, scored per chunk of users without building the item x item matrix | imported only |
+| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
 
@@ -88,8 +89,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 2 | Signal noise, bot cap, split windows, eval users, already-seen share (`explore.py`) | Done |
 | 3 | `split.py`, `metrics.py`, bootstrap, leakage test, CI fixture | Done |
 | 4 | Baselines on both targets | Done |
-| 5 | Item-item cosine | **Next** |
-| 6 | ALS with per-event weights | |
+| 5 | Item-item cosine | Done |
+| 6 | ALS with per-event weights | **Next** |
 | 7 | MLflow tracking and `champion` gate (CI must exclude zero) | |
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | |
 | 9 | FastAPI and latency (p50/p95/p99) | |
@@ -340,3 +341,76 @@ Every "without" value stays inside the "with" 95% CI (the decision rule; a conve
 - Item-item cosine implementing `Recommender`, fit on `val.history` only; wrap it as `WithFallback(ItemItem(), Popularity(lookback_days=3))` so new users still get recommendations.
 - Add it to `MODELS` in `tests/test_leakage.py` and to `main()`'s comparison.
 - To be useful it must beat 0.259 on returning users; it cannot help new users (no history to start from).
+
+## Step 5 results
+
+Produced by `uv run python -m recsys.baselines`. **Val fold only**; the test fold was not touched. Recall@10 and NDCG@10, 95% CIs from 1,000 bootstrap resamples of users.
+
+### Model
+
+`ItemItem` (`src/recsys/item_item.py`):
+
+- Matrix: users x items from `val.history`, 1 if the user touched the item with any event type (counted once per pair; per-event weights come with ALS in step 6).
+- Similarity: `cos(i, j) = users who touched both / sqrt(users of i x users of j)`.
+- Score of item j for a user: sum of `cos(i, j)` over the user's history items, minus each item's similarity to itself (always 1). So it returns **neighbours**; a seen item appears only when another seen item votes for it.
+- Ranking: scores rounded to 9 decimals (removes floating-point leftovers after subtracting the self-similarity), zeros dropped, ties to the smaller item_id. Users not in history are left out.
+- Never builds the 214k x 214k item matrix: scores go through users, `(scaled[rows] @ touched.T) @ scaled` with `scaled` = each item column divided by sqrt(its users), 100 users per chunk.
+
+Worked example (`tests/test_item_item.py`): a user with only A gets [B, C, D]; a user with A and D gets [C, B, A, D], because D's vote for C (0.500) lifts C (0.854) above B (0.707).
+
+| Model | What it recommends |
+|---|---|
+| `item_item+popularity_last_3_days` | Neighbours of the user's history items; empty slots and new users get 3-day popularity. The step-5 model as decided |
+| `recently_viewed+item_item+popularity_last_3_days` | The bar with one change: the slots recently viewed leaves empty go to neighbours first, then 3-day popularity |
+
+### a. Primary target (add-to-cart or purchase), recall@10
+
+| Model | All (3,894) | Returning (485) | New (3,409) |
+|---|---|---|---|
+| popularity_last_3_days | 0.017 [0.013, 0.021] | 0.030 [0.017, 0.046] | 0.016 |
+| **bar: recently_viewed+popularity_last_3_days** | **0.046 [0.040, 0.052]** | **0.259 [0.221, 0.295]** | **0.016** |
+| item_item+popularity_last_3_days | 0.024 [0.020, 0.029] | 0.082 [0.061, 0.106] | 0.016 |
+| recently_viewed+item_item+popularity_last_3_days | 0.045 [0.039, 0.051] | 0.250 [0.213, 0.287] | 0.016 |
+
+Paired difference against the bar:
+
+| Model | Segment | Recall | NDCG |
+|---|---|---|---|
+| item_item+popularity | all | -0.022 [-0.027, -0.018] | -0.021 [-0.026, -0.017] |
+| item_item+popularity | returning | **-0.177 [-0.213, -0.144]** | -0.169 [-0.200, -0.140] |
+| recently_viewed+item_item+popularity | all | -0.001 [-0.002, +0.000] | -0.000 [-0.001, +0.000] |
+| recently_viewed+item_item+popularity | returning | **-0.009 [-0.019, +0.001]** | -0.004 [-0.008, -0.000] |
+
+### b. Business target (purchase, 1,131 users: 193 returning, 938 new), recall@10
+
+| Model | All | Returning | Paired vs bar, returning |
+|---|---|---|---|
+| bar | 0.069 [0.054, 0.083] | 0.313 [0.248, 0.384] | — |
+| item_item+popularity | 0.032 [0.022, 0.042] | 0.097 [0.056, 0.140] | -0.216 [-0.276, -0.163] |
+| recently_viewed+item_item+popularity | 0.068 [0.053, 0.082] | 0.308 [0.242, 0.379] | -0.005 [-0.018, +0.005] |
+
+### c. Heavy-buyer check
+
+Same 90 flagged users, 9 graded per target. Item-item recall on returning users: primary 0.082 -> 0.084, business 0.097 -> 0.102; the chain: primary 0.250 -> 0.255, business 0.308 -> 0.323. Every "without" value stays inside the "with" CI: **robust**. The 9 heavy buyers score 0.000 with item-item. Limit: no refit, so their co-occurrences still shape everyone's neighbours; this checks grading, not training.
+
+Checks that held: step-4 rows unchanged; both new models score exactly 0.016 on new users (popularity only); the chain's returning score (0.250) is >= recently viewed (0.245); item-item's "all" = (485 x 0.082 + 3,409 x 0.016) / 3,894 = 0.024.
+
+### What it means
+
+- **Item-item alone loses clearly** (-0.177 on returning users, CI below zero). It finds real signal (0.082 vs 0.030 for 3-day popularity, about 2.7x), but it never returns the user's own items, and those are what returning users mostly come back for (recently viewed 0.245).
+- **As the fill, it ties and does not win** (-0.009 [-0.019, +0.001]). The chain differs from the bar only in the empty slots after recently viewed, so neighbours fill them slightly worse than 3-day popularity. Likely reasons: neighbours come from all history equally, including items viewed weeks ago, while 3-day popularity tracks current demand (step 4 showed drift); and items sharing one or two users get noisy, high cosine values.
+- The chain's NDCG upper bound (-0.000) is within 0.001 of zero; not rerun with 10,000 resamples because recall decides and its point estimate is negative either way.
+- **The bar stays at 0.259.** No tuning of minimum support or recency weighting: closing a -0.009 gap enough for a CI that excludes zero is unlikely, and item-item is first on the cut list.
+- Interview talking point: in sparse, session-driven data, "what they viewed" plus "what is trending now" beats a neighbourhood model for the top 10. Item-item fits a "similar items" widget on a product page, or as one candidate source for a ranker.
+
+### Tests (`uv run pytest -v`: 47 passed)
+
+- `test_item_item.py` (5): interface, one history item ranks its neighbours (self excluded), every history item votes (and k truncates), an item with no neighbours is never recommended (its user gets an empty list), unknown users are left out.
+- `test_leakage.py`: `MODELS` adds `item_item+popularity_last_3_days` and `recently_viewed+item_item+popularity_last_3_days`; both pass the canary check.
+
+### Open items for step 6
+
+- ALS (`implicit`) implementing `Recommender`, fit on `val.history` only, with per-event weights: view 1 · addtocart 30 · transaction 30 as a start; tune addtocart in {5, 15, 30} on val only.
+- Keep already-seen items allowed (step-2 decision): turn off the library's default filter of already-liked items.
+- Score it both ways, as in step 5: `WithFallback(ALS, Popularity(lookback_days=3))`, and as the fill after recently viewed. Step 5 shows the fill is where a personalized model can realistically win.
+- Add both to `MODELS` and to `main()`; paired against the bar; re-run the heavy-buyer check.
