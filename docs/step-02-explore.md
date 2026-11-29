@@ -55,7 +55,7 @@ For each `(user_id, item_id)` pair, get the first time of each event type in one
 ```python
 pairs = events.group_by("user_id", "item_id").agg(
     pl.col("timestamp").filter(pl.col("event") == "view").min().alias("first_view"),
-    # same for "addtocart" -> first_cart, "transaction" -> first_txn
+    # same for "addtocart" -> first_cart, "transaction" -> first_transaction
 )
 ```
 
@@ -64,10 +64,10 @@ Print, treating each signal as a predictor of a purchase of the same item:
 | Metric | Numerator | Denominator |
 |---|---|---|
 | P(cart \| view) | pairs where `first_cart > first_view` | pairs with a view |
-| P(txn \| view), precision of a view | pairs where `first_txn > first_view` | pairs with a view |
-| P(txn \| cart), precision of a cart | pairs where `first_txn > first_cart` | pairs with a cart |
-| Purchases preceded by a view, recall of a view | pairs where `first_view < first_txn` | pairs with a purchase |
-| Purchases preceded by a cart, recall of a cart | pairs where `first_cart < first_txn` | pairs with a purchase |
+| P(transaction \| view), precision of a view | pairs where `first_transaction > first_view` | pairs with a view |
+| P(transaction \| cart), precision of a cart | pairs where `first_transaction > first_cart` | pairs with a cart |
+| Purchases preceded by a view, recall of a view | pairs where `first_view < first_transaction` | pairs with a purchase |
+| Purchases preceded by a cart, recall of a cart | pairs where `first_cart < first_transaction` | pairs with a purchase |
 
 Use strict comparisons. Precision says how much a signal is worth; recall says how many purchases you'd miss by ignoring it.
 

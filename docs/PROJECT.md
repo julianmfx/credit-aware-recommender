@@ -28,6 +28,10 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | Time boundaries | Cut at 03:00 UTC | The export starts and ends at 03:00 UTC, i.e. midnight in UTC+3 |
 | Position bias / IPS | Documented as not possible | RetailRocket has no impression logs |
 | Kubernetes, LightGBM ranker | Out of scope for the day; interview talking points | Time |
+| Bots (step 2) | Drop users with >= 100 events in one local day **and** no purchases (40 users) | Crawler behaviour; costs 0 purchases |
+| Heavy buyers (step 2) | Keep users with >= 100 events in one day who buy (96 users) in training and evaluation; only a robustness check without them | Their purchases are real demand (24% of all transactions) |
+| Split windows (step 2) | train < 2015-08-21 · val < 2015-09-04 · test < 2015-09-18, all at 03:00 UTC | 108 / 14 / 14 days; val and test balanced |
+| Already-seen items (step 2) | Allowed in recommendations | Filtering them would lose 3.5-6.6% of reachable hits for no gain |
 
 **Never cut:** temporal split, baselines, bootstrap CIs, leakage test, README.
 **Protected:** credit re-ranking stage.
@@ -47,6 +51,7 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/config.py` | Paths: `ROOT_DIR`, `ENV_FILE`, `DATA_DIR`, `RAW_DIR`, `PROCESSED_DIR` | imported only |
 | `src/recsys/download.py` | Downloads the dataset from Kaggle with the Bearer token from `.env`; extracts only expected files | `uv run recsys-download` (add `--all` for item properties) |
 | `src/recsys/data.py` | Cleans `events.csv` into `data/processed/events.parquet` and prints the step-1 checkpoint | `uv run python -m recsys.data` |
+| `src/recsys/explore.py` | One-off step-2 analysis (not part of the pipeline): signal noise, bot profile, split windows, eval users, already-seen share | `uv run python -m recsys.explore` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
 
@@ -65,8 +70,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | # | Step | Status |
 |---|---|---|
 | 1 | Repo and data | Done |
-| 2 | Signal noise, bot cap, split windows, eval users, already-seen share (`explore.py`) | **Next** |
-| 3 | `split.py`, `metrics.py`, bootstrap, leakage test, CI fixture | |
+| 2 | Signal noise, bot cap, split windows, eval users, already-seen share (`explore.py`) | Done |
+| 3 | `split.py`, `metrics.py`, bootstrap, leakage test, CI fixture | **Next** |
 | 4 | Baselines on both targets | |
 | 5 | Item-item cosine | |
 | 6 | ALS with per-event weights | |
@@ -86,13 +91,91 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | Time range | 2015-05-03 03:00 UTC -> 2015-09-18 03:00 UTC (138 days) |
 | Users / items | 1,407,580 / 235,061 (matrix ~0.0008% filled) |
 | Events per user | median 1 · q0.9 3 · q0.99 13 · max 7,757 |
-| Top users | 7,757; 4,328; 3,024; 2,474; 2,410 events (likely bots) |
+| Top users | 7,757; 4,328; 3,024; 2,474; 2,410 events (thought to be bots; step 2 showed most are heavy buyers) |
 | Buyers | 11,719 (0.83% of users) |
 | Transactions per buyer | median 1 · q0.9 1 |
 | Buyers with any earlier event | 99.0% (mostly same-session views; not the same as history before a split date) |
 
 What it means: views are 97% of the data but the weakest signal; collaborative filtering will struggle for most users, so popularity will be hard to beat; a handful of heavy users can distort popularity and ALS, so they need a cap; new and returning users must be reported separately.
 
-## Step 2 spec
+## Step 2 results
 
-See [`step-02-explore.md`](step-02-explore.md).
+Spec: [`step-02-explore.md`](step-02-explore.md). Produced by `uv run python -m recsys.explore`.
+
+### a. Signal noise (2,145,179 user-item pairs)
+
+| Metric | Count | Value |
+|---|---|---|
+| P(cart \| view) | 45,390 / 2,132,127 | 2.1% |
+| P(transaction \| view), precision of a view | 18,738 / 2,132,127 | 0.9% |
+| P(transaction \| cart), precision of a cart | 18,942 / 62,025 | 30.5% |
+| Purchases preceded by a view, recall | 18,738 / 21,270 | 88.1% |
+| Purchases preceded by a cart, recall | 18,942 / 21,270 | 89.1% |
+
+An add-to-cart predicts a purchase about 34x better than a view. Views come before almost every purchase, but 99% of views lead to nothing. About 11-12% of purchased pairs have no earlier view or cart (logging gap or same-millisecond tie).
+
+### b. Bots vs heavy buyers
+
+Busiest local day per user: q0.99 = 9 · q0.999 = 28 · q0.9999 = 95 · max = 422 events.
+
+| Threshold (events in one day) | Users | With no purchases | % of events | Transactions | % of transactions |
+|---|---|---|---|---|---|
+| 100 | 136 | 40 | 3.5% | 4,218 | 23.9% |
+| 200 | 35 | 6 | 1.6% | 1,902 | 10.8% |
+| 500 | 0 | 0 | 0% | 0 | 0% |
+
+Capping on volume alone would throw away real purchases, so the profile split the flagged users by behaviour:
+
+| Group | Users | Views only | Transactions | Mean items / event | Transactions / active day (mean · median · max) |
+|---|---|---|---|---|---|
+| Bot (>= 100 in a day, no purchases) | 40 | 23 | 0 | 0.72 | 0 |
+| Heavy buyer (>= 100 in a day, buys) | 96 | 0 | 4,218 | 0.59 | 5.08 · 4.88 · 19.0 |
+| Other buyer | 11,623 | 0 | 13,454 | 0.39 | 0.79 · 1.00 · 7.8 |
+
+- Bots open most pages once (high items per event) and never buy. Dropping them removes 16,593 events (0.6%: ~16,151 views and 442 add-to-carts) and **no purchases**.
+- Heavy buyers place about 5 orders per active day, roughly 6x a normal buyer. Likely resellers, B2B buyers or one cookie shared by many people (call center, kiosk). Two patterns: one-day bursts (e.g. 19 orders in 1 day) and sustained activity (e.g. 33 days at 8.4 per day).
+- Neither ratio separates the groups cleanly (they overlap), so the rule uses purchases, not the ratios.
+
+### c. Split windows (bots removed)
+
+| Split | Rows | Users | Items | view | addtocart | transaction |
+|---|---|---|---|---|---|---|
+| train (108 days) | 2,249,744 | 1,152,755 | 213,832 | 2,175,426 | 55,836 | 18,482 |
+| val (14 days) | 244,541 | 141,765 | 72,115 | 235,963 | 6,500 | 2,078 |
+| test (14 days) | 244,763 | 142,011 | 71,555 | 236,678 | 6,188 | 1,897 |
+
+Transactions add up to 22,457, the full step-1 total. Keeping heavy buyers adds 13% more training purchases than a plain cap at 200 would have.
+
+### d. Evaluation users (at least one target event in the window)
+
+| Window | Target | Returning | New | Total |
+|---|---|---|---|---|
+| val | primary (cart or transaction) | 485 | 3,409 | 3,894 |
+| val | business (transaction) | 193 | 938 | 1,131 |
+| test | primary (cart or transaction) | 516 | 3,131 | 3,647 |
+| test | business (transaction) | 199 | 858 | 1,057 |
+
+Returning = any event before the window start (test history includes val). 86% of evaluation users are new, so only non-personalized methods can serve them. Personalized models are judged on about 500 (primary) or 200 (business) returning users. At Recall@K ≈ 0.10 the 95% CI is about ±2.6 points with n = 516 and ±4.2 with n = 199.
+
+### e. Already-seen share (test window, distinct user-item target pairs)
+
+| Target | Pairs | Seen before TEST_START (batch) | Seen earlier in the window (real-time only) | Either |
+|---|---|---|---|---|
+| primary | 5,889 | 3.5% | 67.4% | 67.9% |
+| business | 1,827 | 6.6% | 96.5% | 96.9% |
+
+Purchases are decided within the session: 96.5% of purchased pairs were viewed or carted earlier in the same window, but only 6.6% before it. A nightly batch model can't see that; a real-time "recently viewed" feature would. Using test-window events breaks the batch protocol, so in-window recency stays out of the main results table (talking point, or a separate per-event protocol).
+
+### Decisions for the next steps
+
+| Decision | Value | Used in |
+|---|---|---|
+| Bot rule | >= 100 events in one local day and no purchases -> drop | 3 |
+| Heavy buyers | Keep in training and evaluation. Flag = >= 100 events in a day and at least one purchase, computed only on history before the window (no leakage); used only for a robustness check (main metric with and without them) | 3 |
+| Popularity | Counts distinct users per item, not events, so a few heavy users can't dominate it | 4 |
+| Recall@K | Divide by min(K, number of relevant items), so heavy buyers with many target items aren't scored near zero by construction | 3 |
+| Model comparisons | Paired bootstrap over users (model minus baseline on the same users); the `champion` gate requires that CI to exclude zero | 3, 7 |
+| Targets | Primary (add-to-cart or purchase) is the main table and the champion gate; business (purchase) is secondary, reported with its wider CIs. Always split new vs. returning | 3-8 |
+| ALS weights | view 1 · addtocart 30 · transaction 30 as a starting point (precision ratio ≈ 34); tune on val (e.g. addtocart in {5, 15, 30}), never on test | 6 |
+| Already-seen items | Allowed; in-window recency excluded from the main batch evaluation | 3-5 |
+| Still to measure | Share of test target items never seen in train + val (item cold start) | 3 |
