@@ -5,39 +5,15 @@ most popular item. A model fit on ``fold.history`` cannot know it exists, so
 if it is ever recommended, the model saw events after the cutoff.
 """
 
-from collections.abc import Sequence
-from typing import Self
-
 import polars as pl
 import pytest
 
+from recsys.baselines import Popularity
 from recsys.recommender import Recommender
 from recsys.split import Fold, drop_bots, folds
 
-
-class MostPopularStub:
-    """Minimal stand-in until step 4: every user gets the items with most users."""
-
-    name = "most_popular_stub"
-
-    def fit(self, history: pl.DataFrame) -> Self:
-        self.ranking = (
-            history.group_by("item_id")
-            .agg(pl.col("user_id").n_unique().alias("users"))
-            .sort(["users", "item_id"], descending=[True, False])["item_id"]
-            .to_list()
-        )
-        return self
-
-    def recommend(self, user_ids: Sequence[int], k: int) -> pl.DataFrame:
-        return pl.DataFrame(
-            {"user_id": list(user_ids), "items": [self.ranking[:k]] * len(user_ids)},
-            schema={"user_id": pl.Int64, "items": pl.List(pl.Int64)},
-        )
-
-
-# Step 4 onward: add each real model class here (popularity, item-item, ALS).
-MODELS = [MostPopularStub]
+# Add each new model class here (item-item in step 5, ALS in step 6).
+MODELS = [Popularity]
 
 
 def recommended_items(model: Recommender, fold: Fold, k: int = 10) -> set[int]:
@@ -67,5 +43,5 @@ def test_a_leaky_model_is_caught(canary_events, canary_item):
     above proves nothing.
     """
     _, test = folds(drop_bots(canary_events))
-    leaky = MostPopularStub().fit(pl.concat([test.history, test.window]))
+    leaky = Popularity().fit(pl.concat([test.history, test.window]))
     assert canary_item in recommended_items(leaky, test)
