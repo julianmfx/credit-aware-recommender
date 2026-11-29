@@ -12,8 +12,11 @@ from recsys.baselines import Popularity
 from recsys.recommender import Recommender
 from recsys.split import Fold, drop_bots, folds
 
-# Add each new model class here (item-item in step 5, ALS in step 6).
-MODELS = [Popularity]
+# One zero-argument factory per model; add item-item (step 5) and ALS (step 6).
+MODELS = [
+    pytest.param(Popularity, id="popularity"),
+    pytest.param(lambda: Popularity(lookback_days=14), id="popularity_last_14_days"),
+]
 
 
 def recommended_items(model: Recommender, fold: Fold, k: int = 10) -> set[int]:
@@ -21,18 +24,18 @@ def recommended_items(model: Recommender, fold: Fold, k: int = 10) -> set[int]:
     return set(model.recommend(users, k)["items"].explode().drop_nulls().to_list())
 
 
-@pytest.mark.parametrize("model_class", MODELS)
-def test_models_follow_the_interface(model_class):
-    assert isinstance(model_class(), Recommender)
+@pytest.mark.parametrize("make_model", MODELS)
+def test_models_follow_the_interface(make_model):
+    assert isinstance(make_model(), Recommender)
 
 
-@pytest.mark.parametrize("model_class", MODELS)
+@pytest.mark.parametrize("make_model", MODELS)
 def test_model_never_recommends_an_item_from_the_future(
-    model_class, canary_events, canary_item
+    make_model, canary_events, canary_item
 ):
     _, test = folds(drop_bots(canary_events))
     assert canary_item not in test.history["item_id"].to_list()  # fixture sanity
-    model = model_class().fit(test.history)
+    model = make_model().fit(test.history)
     assert canary_item not in recommended_items(model, test)
 
 
