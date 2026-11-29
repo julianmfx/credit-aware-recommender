@@ -74,9 +74,9 @@ def evaluate(recs: pl.DataFrame, truth: pl.DataFrame, k: int = K) -> pl.DataFram
         raise ValueError("recs has more than one row for some user_id")
 
     # Left join FROM truth: every graded user stays, missing recs become null.
-    joined = truth.join(
-        recs.select("user_id", "items"), on="user_id", how="left"
-    ).sort("user_id")
+    joined = truth.join(recs.select("user_id", "items"), on="user_id", how="left").sort(
+        "user_id"
+    )
 
     recall, ndcg = [], []
     for items, relevant in zip(
