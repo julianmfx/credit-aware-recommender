@@ -44,6 +44,16 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 - Data lives in `main/data/` (git-ignored). Other worktrees symlink to it: `ln -s ../main/data data`. `RECSYS_DATA_DIR` overrides the location (CI will point it at a fixture).
 - `.env` (git-ignored) holds `KAGGLE_API_TOKEN`.
 
+## How we work
+
+- Explain concepts slowly, with one small worked example traced end to end, before or after code. Answer "why" honestly, including "it's a convention".
+- Give a spec first; keep it short (one idea at a time, a tiny example, what to write, checkpoints). The user may write the code or ask for it.
+- "Add" a file = only write it. Do not run, lint or execute anything that produces results; explain what it does, give the commands and the expected checkpoint numbers. The user runs it and pastes the output.
+- Run modules with `uv run python -m recsys.<module>` from `main/`; tests with `uv run pytest -v`; lint with `uv run ruff check src tests`.
+- Never abbreviate names (`transaction`, not `txn`; `heavy_count`, not `heavy_n`).
+- Conventional Commits with a precise body that records the numbers. Commit only when asked; otherwise suggest the message.
+- Never print test-fold numbers while developing; all comparisons use the val fold.
+
 ## Modules
 
 | File | Purpose | Run |
@@ -233,7 +243,7 @@ The last row matches the textbook width 1.96 x sqrt(0.25 / n), which confirms th
 - `conftest.py`: about 210 in-code events with the parquet schema; six users built to exercise one rule each (returning, new, bot, heavy buyer, cutoff boundary at exactly `VAL_START`, new in test). Test-only data, never used for results.
 - `test_metrics.py` (17): formulas, worked example (NDCG 0.651), `min(K, n)`, top-K truncation, error cases, users without recommendations at 0, segment means, bootstrap reproducibility and edge cases, paired checks.
 - `test_split.py` (10): bot vs heavy buyer, history/window partition for both folds, cutoff event in the window, test history includes val, exact ground truth per fold and target, cold-item share 2/3.
-- `test_leakage.py` (3): a **canary item** exists only in the test window, bought by five users. Every model in `MODELS` is fit on `fold.history` and must never recommend it; a negative control fit on history + window must recommend it (proves the test can detect leakage). Step 4 onward: add each real model class to `MODELS`.
+- `test_leakage.py` (3): a **canary item** exists only in the test window, bought by five users. Every model in `MODELS` is fit on `fold.history` and must never recommend it; a negative control fit on history + window must recommend it (proves the test can detect leakage). Every new model is added to `MODELS` as a zero-argument factory (see step 4).
 
 ### Open items for step 4
 
