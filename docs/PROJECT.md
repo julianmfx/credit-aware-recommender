@@ -52,6 +52,10 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/download.py` | Downloads the dataset from Kaggle with the Bearer token from `.env`; extracts only expected files | `uv run recsys-download` (add `--all` for item properties) |
 | `src/recsys/data.py` | Cleans `events.csv` into `data/processed/events.parquet` and prints the step-1 checkpoint | `uv run python -m recsys.data` |
 | `src/recsys/explore.py` | One-off step-2 analysis (not part of the pipeline): signal noise, bot profile, split windows, eval users, already-seen share | `uv run python -m recsys.explore` |
+| `src/recsys/split.py` | `VAL_START` / `TEST_START` / `END`, `TARGETS`, `SEGMENT`; `drop_bots`, `Fold` (`history` / `window`), `folds`, `ground_truth`, `cold_item_share` | `uv run python -m recsys.split` (fold checkpoint) |
+| `src/recsys/metrics.py` | `recall_at_k`, `ndcg_at_k` (K = 10), `evaluate` (one row per ground-truth user), `summarize` (means with 95% CIs), `bootstrap_ci`, `paired_bootstrap` | `uv run python -m recsys.metrics` (sanity checkpoint) |
+| `src/recsys/recommender.py` | `Recommender` protocol: `name`, `fit(history)`, `recommend(user_ids, k)` -> `user_id`, `items` | imported only |
+| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
 
@@ -71,8 +75,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 |---|---|---|
 | 1 | Repo and data | Done |
 | 2 | Signal noise, bot cap, split windows, eval users, already-seen share (`explore.py`) | Done |
-| 3 | `split.py`, `metrics.py`, bootstrap, leakage test, CI fixture | **Next** |
-| 4 | Baselines on both targets | |
+| 3 | `split.py`, `metrics.py`, bootstrap, leakage test, CI fixture | Done |
+| 4 | Baselines on both targets | **Next** |
 | 5 | Item-item cosine | |
 | 6 | ALS with per-event weights | |
 | 7 | MLflow tracking and `champion` gate (CI must exclude zero) | |
@@ -179,3 +183,60 @@ Purchases are decided within the session: 96.5% of purchased pairs were viewed o
 | ALS weights | view 1 · addtocart 30 · transaction 30 as a starting point (precision ratio ≈ 34); tune on val (e.g. addtocart in {5, 15, 30}), never on test | 6 |
 | Already-seen items | Allowed; in-window recency excluded from the main batch evaluation | 3-5 |
 | Still to measure | Share of test target items never seen in train + val (item cold start) | 3 |
+
+## Step 3 results
+
+### Folds (`uv run python -m recsys.split`)
+
+`drop_bots` removes 40 users and 16,593 events. Every number below matches step 2.
+
+| Fold | History (model input) | Window (graded) | History rows / users / items | Window rows |
+|---|---|---|---|---|
+| val | train: before 2015-08-21 03:00 UTC | 2015-08-21 -> 2015-09-04 | 2,249,744 / 1,152,755 / 213,832 | 244,541 |
+| test | train + val: before 2015-09-04 03:00 UTC | 2015-09-04 -> 2015-09-18 | 2,494,285 / 1,280,294 / 223,671 | 244,763 |
+
+| Fold | Target | Users | Returning | New | Pairs | Cold items |
+|---|---|---|---|---|---|---|
+| val | primary | 3,894 | 485 | 3,409 | 6,195 | 3.8% |
+| val | business | 1,131 | 193 | 938 | 1,978 | 2.6% |
+| test | primary | 3,647 | 516 | 3,131 | 5,889 | 5.2% |
+| test | business | 1,057 | 199 | 858 | 1,827 | 5.4% |
+
+- **Returning** = any event in the fold's history (new to the *model*, not to the site). **Pairs** = distinct (user, item) target pairs = total length of the `relevant` lists. **Cold items** = pairs whose item has no event in history; no model can hit them, so recall is capped near 95%.
+- User cold start (86% of eval users are new) is the hard problem; item cold start (~5%) is minor. No content-based model needed for new items.
+
+### How the folds are used
+
+- **Val fold:** fit candidates on `val.history`, score on the val window, compare with the paired bootstrap; pick the model and its settings (e.g. ALS weights).
+- **Test fold:** refit the chosen model on `test.history` (train + val, the freshest data), score on the test window **once**, report. No tuning after looking at test.
+- Never print test-fold numbers while developing; sanity checks use the val fold.
+
+### Metrics and bootstrap (`uv run python -m recsys.metrics`)
+
+- Recall@K = hits in the top K / min(K, number of relevant items). NDCG@K = DCG / ideal DCG with discount 1 / log2(position + 2) (0-based); binary relevance; log2 is the standard convention (Järvelin & Kekäläinen 2002), assumed rather than measured because there are no impression logs.
+- `evaluate` left-joins from the ground truth: users without recommendations score 0 and stay in the average; users not in the ground truth are ignored; duplicate users or items raise `ValueError`.
+- Bootstrap: 1,000 resamples of users with replacement, seed 42, 95% percentile interval; each segment resampled on its own users. The paired bootstrap resamples per-user differences (model minus baseline), which cancels user difficulty; the `champion` gate (step 7) requires its CI to exclude zero. If a bound lands within ~0.001 of zero, rerun with `n_boot=10_000`.
+
+Sanity checks on the val fold, primary target (tests of the tool, not results):
+
+| Fixed recommender | Recall / NDCG | 95% CI |
+|---|---|---|
+| Returns each user's relevant items | 1.0 / 1.0 | [1.0, 1.0] |
+| Returns nothing | 0.0 / 0.0 (all 3,894 users kept) | [0.0, 0.0] |
+| Relevant items for even user ids, nothing for odd | 0.498 (all) · 0.495 (returning) | ±0.015 (n = 3,894) · ±0.045 (n = 485) |
+
+The last row matches the textbook width 1.96 x sqrt(0.25 / n), which confirms the bootstrap.
+
+### Tests (`uv run pytest -v`: 30 passed in ~1 s, no real data needed)
+
+- `conftest.py`: about 210 in-code events with the parquet schema; six users built to exercise one rule each (returning, new, bot, heavy buyer, cutoff boundary at exactly `VAL_START`, new in test). Test-only data, never used for results.
+- `test_metrics.py` (17): formulas, worked example (NDCG 0.651), `min(K, n)`, top-K truncation, error cases, users without recommendations at 0, segment means, bootstrap reproducibility and edge cases, paired checks.
+- `test_split.py` (10): bot vs heavy buyer, history/window partition for both folds, cutoff event in the window, test history includes val, exact ground truth per fold and target, cold-item share 2/3.
+- `test_leakage.py` (3): a **canary item** exists only in the test window, bought by five users. Every model in `MODELS` is fit on `fold.history` and must never recommend it; a negative control fit on history + window must recommend it (proves the test can detect leakage). Step 4 onward: add each real model class to `MODELS`.
+
+### Open items for step 4
+
+- Baselines implement `Recommender`: popularity counted as **distinct users per item**, plus "recently viewed" from history (capped near 3.5% / 6.6% of test pairs, step 2e).
+- Add them to `MODELS` in `tests/test_leakage.py`.
+- Score on the **val fold**, both targets, all / returning / new, with CIs.
+- Robustness check from step 2: main metric with and without the 96 heavy buyers (flag computed on history only).
