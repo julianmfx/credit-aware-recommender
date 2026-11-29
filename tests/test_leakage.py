@@ -8,14 +8,15 @@ if it is ever recommended, the model saw events after the cutoff.
 import polars as pl
 import pytest
 
-from recsys.baselines import Popularity
+from recsys.baselines import Popularity, RecentlyViewed
 from recsys.recommender import Recommender
 from recsys.split import Fold, drop_bots, folds
 
 # One zero-argument factory per model; add item-item (step 5) and ALS (step 6).
 MODELS = [
     pytest.param(Popularity, id="popularity"),
-    pytest.param(lambda: Popularity(lookback_days=14), id="popularity_last_14_days"),
+    pytest.param(lambda: Popularity(lookback_days=3), id="popularity_last_3_days"),
+    pytest.param(RecentlyViewed, id="recently_viewed"),
 ]
 
 

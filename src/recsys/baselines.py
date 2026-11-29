@@ -56,20 +56,51 @@ class Popularity:
         )
 
 
+class RecentlyViewed:
+    """Each user gets back their own history items, most recently touched first.
+
+    Uses every event type: a cart or a purchase also means the user saw the
+    item. Two items touched at the same moment go smaller item_id first.
+    Users with no history are left out; ``evaluate`` scores them 0.
+    """
+
+    name = "recently_viewed"
+
+    def fit(self, history: pl.DataFrame) -> Self:
+        self.lists = (
+            history.group_by("user_id", "item_id")
+            .agg(pl.col("timestamp").max().alias("last_seen"))
+            .sort(["user_id", "last_seen", "item_id"], descending=[False, True, False])
+            .group_by("user_id", maintain_order=True)
+            .agg(pl.col("item_id").alias("items"))
+        )
+        return self
+
+    def recommend(self, user_ids: Sequence[int], k: int) -> pl.DataFrame:
+        requested = pl.DataFrame(
+            {"user_id": list(user_ids)}, schema={"user_id": pl.Int64}
+        )
+        return requested.join(self.lists, on="user_id", how="inner").select(
+            "user_id", pl.col("items").list.head(k)
+        )
+
+
 def main() -> None:
     pl.Config(tbl_rows=-1, tbl_cols=-1, float_precision=3)
 
     events = drop_bots(pl.read_parquet(EVENTS_PARQUET))
     val, _ = folds(events)  # the test fold is never used while developing
 
-    reference = Popularity()
-    challengers = [Popularity(lookback_days=days) for days in (3, 7, 14, 21)]
+    # Reference = the popularity window kept in step 4 (3, 7, 14, 21 days tied).
+    reference = Popularity(lookback_days=3)
+    challengers = [Popularity(), RecentlyViewed()]
     models = [reference, *challengers]
 
     print(f"Val fold: fit on {val.history.height:,} history events")
     for model in models:
         model.fit(val.history)
-        print(f"   {model.name:<26} top {K}: {model.ranking[:K]}")
+        if isinstance(model, Popularity):
+            print(f"   {model.name:<26} top {K}: {model.ranking[:K]}")
 
     for target in TARGETS:
         truth = ground_truth(val, target)
@@ -84,16 +115,19 @@ def main() -> None:
             )
         )
 
-        print(f"Paired difference, model - {reference.name} (all users)")
+        print(f"Paired difference, model - {reference.name}")
         for challenger in challengers:
-            for metric in METRICS:
-                mean, lo, hi = paired_bootstrap(
-                    scored[challenger.name], scored[reference.name], metric
-                )
-                print(
-                    f"   {challenger.name:<26} {metric:<6}"
-                    f" {mean:+.3f}  [{lo:+.3f}, {hi:+.3f}]"
-                )
+            for segment in ("all", "returning"):
+                a, b = scored[challenger.name], scored[reference.name]
+                if segment != "all":
+                    a = a.filter(pl.col("segment") == segment)
+                    b = b.filter(pl.col("segment") == segment)
+                for metric in METRICS:
+                    mean, lo, hi = paired_bootstrap(a, b, metric)
+                    print(
+                        f"   {challenger.name:<16} {segment:<10} {metric:<6}"
+                        f" {mean:+.3f}  [{lo:+.3f}, {hi:+.3f}]"
+                    )
 
 
 if __name__ == "__main__":
