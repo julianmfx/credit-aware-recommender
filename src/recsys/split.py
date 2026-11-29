@@ -43,23 +43,45 @@ class Fold:
     window: pl.DataFrame  # events in [cutoff, end): only for ground truth
 
 
+def _busy_users(events: pl.DataFrame) -> pl.DataFrame:
+    """Users with >= BOT_DAILY_EVENTS events in at least one local day."""
+    local_day = (pl.col("timestamp") - pl.duration(hours=3)).dt.date().alias("day")
+    return (
+        events.group_by("user_id", local_day)
+        .len()
+        .group_by("user_id")
+        .agg(pl.col("len").max().alias("max_daily"))
+        .filter(pl.col("max_daily") >= BOT_DAILY_EVENTS)
+        .select("user_id")
+    )
+
+
+def _buyers(events: pl.DataFrame) -> pl.DataFrame:
+    return events.filter(pl.col("event") == "transaction").select("user_id").unique()
+
+
 def drop_bots(events: pl.DataFrame) -> pl.DataFrame:
     """Remove users with >= BOT_DAILY_EVENTS events in one local day and no purchase.
 
     Uses the whole period, test window included. Accepted: it stands in for a
     production bot filter on live traffic, and bots never buy.
     """
-    local_day = (pl.col("timestamp") - pl.duration(hours=3)).dt.date().alias("day")
-    busy = (
-        events.group_by("user_id", local_day)
-        .len()
-        .group_by("user_id")
-        .agg(pl.col("len").max().alias("max_daily"))
-        .filter(pl.col("max_daily") >= BOT_DAILY_EVENTS)
-    )
-    buyers = events.filter(pl.col("event") == "transaction").select("user_id").unique()
-    bots = busy.join(buyers, on="user_id", how="anti").select("user_id")
+    bots = _busy_users(events).join(_buyers(events), on="user_id", how="anti")
     return events.join(bots, on="user_id", how="anti")
+
+
+def heavy_buyers(history: pl.DataFrame) -> pl.DataFrame:
+    """Users with >= BOT_DAILY_EVENTS events in one local day who also bought.
+
+    Pass a fold's history only: a burst inside the graded window must not
+    flag anyone (that would use the future). Every flagged user therefore has
+    history, i.e. is "returning". Column ``user_id``, sorted.
+    """
+    return (
+        _busy_users(history)
+        .join(_buyers(history), on="user_id", how="semi")
+        .sort("user_id")
+    )
 
 
 def make_fold(

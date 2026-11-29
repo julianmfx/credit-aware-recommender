@@ -1,9 +1,11 @@
 """Bot rule, fold boundaries and ground truth, on the conftest fixture."""
 
+from datetime import UTC, datetime
+
 import polars as pl
 import pytest
 
-from recsys.split import cold_item_share, drop_bots, folds, ground_truth
+from recsys.split import cold_item_share, drop_bots, folds, ground_truth, heavy_buyers
 
 
 def as_dict(truth: pl.DataFrame) -> dict[int, tuple[list[int], str]]:
@@ -15,6 +17,18 @@ def test_drop_bots_removes_the_bot_and_keeps_the_heavy_buyer(events):
     assert 3 not in kept  # 100 views in a day, never bought
     assert 4 in kept  # 100 events in a day, but bought
     assert {1, 2, 5, 6} <= kept
+
+
+def test_heavy_buyers_flags_only_users_who_bought_in_a_busy_day(events):
+    val, _ = folds(drop_bots(events))
+    assert heavy_buyers(val.history)["user_id"].to_list() == [4]
+
+
+def test_heavy_buyers_ignores_a_busy_day_outside_the_history_passed_in(events):
+    val, _ = folds(drop_bots(events))
+    before_the_busy_day = datetime(2015, 8, 11, tzinfo=UTC)  # user 4 bursts that day
+    history = val.history.filter(pl.col("timestamp") < before_the_busy_day)
+    assert heavy_buyers(history).is_empty()
 
 
 @pytest.mark.parametrize("index", [0, 1], ids=["val", "test"])

@@ -12,9 +12,16 @@ from typing import Self
 import polars as pl
 
 from recsys.data import EVENTS_PARQUET
-from recsys.metrics import METRICS, K, evaluate, paired_bootstrap, summarize
+from recsys.metrics import (
+    METRICS,
+    K,
+    bootstrap_ci,
+    evaluate,
+    paired_bootstrap,
+    summarize,
+)
 from recsys.recommender import WithFallback
-from recsys.split import TARGETS, drop_bots, folds, ground_truth
+from recsys.split import TARGETS, drop_bots, folds, ground_truth, heavy_buyers
 
 
 class Popularity:
@@ -86,6 +93,51 @@ class RecentlyViewed:
         )
 
 
+def _table(scored: dict[str, pl.DataFrame]) -> pl.DataFrame:
+    """One summarize() block per model, stacked, with a model column."""
+    return pl.concat(
+        summarize(per_user).select(pl.lit(name).alias("model"), pl.all())
+        for name, per_user in scored.items()
+    )
+
+
+def _heavy_buyer_check(
+    scored: dict[str, pl.DataFrame], flagged: pl.DataFrame
+) -> pl.DataFrame:
+    """Returning users' scores with and without heavy buyers, one row per metric.
+
+    Only returning users can be flagged (the flag uses history), so the new
+    segment never changes and only returning users are compared.
+
+    with / ci_lo / ci_hi: mean and 95% CI on all returning users.
+    without: mean after removing heavy buyers. change: without - with.
+    heavy_buyers: mean of the removed users alone (why the mean moved).
+    within_ci: the without value falls inside the with CI (our decision rule).
+    """
+    rows = []
+    for name, per_user in scored.items():
+        returning = per_user.filter(pl.col("segment") == "returning")
+        heavy = returning.join(flagged, on="user_id", how="semi")
+        rest = returning.join(flagged, on="user_id", how="anti")
+        for metric in METRICS:
+            mean, lo, hi = bootstrap_ci(returning[metric].to_numpy())
+            without = rest[metric].mean()
+            rows.append(
+                {
+                    "model": name,
+                    "metric": metric,
+                    "with": mean,
+                    "ci_lo": lo,
+                    "ci_hi": hi,
+                    "without": without,
+                    "change": without - mean,
+                    "heavy_buyers": heavy[metric].mean(),
+                    "within_ci": lo <= without <= hi,
+                }
+            )
+    return pl.DataFrame(rows)
+
+
 def main() -> None:
     pl.Config(tbl_rows=-1, tbl_cols=-1, float_precision=3)
 
@@ -101,7 +153,11 @@ def main() -> None:
     ]
     models = [reference, *challengers]
 
+    # Robustness check: flagged on history only, so every flagged user is returning.
+    flagged = heavy_buyers(val.history)
+
     print(f"Val fold: fit on {val.history.height:,} history events")
+    print(f"Heavy buyers flagged in val history: {flagged.height}")
     for model in models:
         model.fit(val.history)
         if isinstance(model, Popularity):
@@ -113,12 +169,7 @@ def main() -> None:
         scored = {m.name: evaluate(m.recommend(users, K), truth) for m in models}
 
         print(f"\n{target} target: recall@{K} and ndcg@{K}, 95% CIs")
-        print(
-            pl.concat(
-                summarize(per_user).select(pl.lit(name).alias("model"), pl.all())
-                for name, per_user in scored.items()
-            )
-        )
+        print(_table(scored))
 
         print(f"Paired difference, model - {reference.name}")
         for challenger in challengers:
@@ -133,6 +184,22 @@ def main() -> None:
                         f"   {challenger.name:<38} {segment:<10} {metric:<6}"
                         f" {mean:+.3f}  [{lo:+.3f}, {hi:+.3f}]"
                     )
+
+        # Same scores, heavy buyers removed from grading. No refit: popularity
+        # counts each user once, so ~100 of 1.15M users barely change it.
+        returning = truth.filter(pl.col("segment") == "returning")
+        heavy_count = returning.join(flagged, on="user_id", how="semi").height
+        print(
+            f"Heavy-buyer check, returning users: {returning.height} with,"
+            f" {returning.height - heavy_count} without"
+            f" ({heavy_count} heavy buyers removed)"
+        )
+        check = _heavy_buyer_check(scored, flagged)
+        print(check)
+        if check["within_ci"].all():
+            print("Verdict: robust. Every 'without' value is inside the 95% CI.")
+        else:
+            print("Verdict: NOT robust. Some 'without' values leave the 95% CI.")
 
 
 if __name__ == "__main__":
