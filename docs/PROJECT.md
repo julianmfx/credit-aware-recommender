@@ -52,9 +52,10 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/download.py` | Downloads the dataset from Kaggle with the Bearer token from `.env`; extracts only expected files | `uv run recsys-download` (add `--all` for item properties) |
 | `src/recsys/data.py` | Cleans `events.csv` into `data/processed/events.parquet` and prints the step-1 checkpoint | `uv run python -m recsys.data` |
 | `src/recsys/explore.py` | One-off step-2 analysis (not part of the pipeline): signal noise, bot profile, split windows, eval users, already-seen share | `uv run python -m recsys.explore` |
-| `src/recsys/split.py` | `VAL_START` / `TEST_START` / `END`, `TARGETS`, `SEGMENT`; `drop_bots`, `Fold` (`history` / `window`), `folds`, `ground_truth`, `cold_item_share` | `uv run python -m recsys.split` (fold checkpoint) |
+| `src/recsys/split.py` | `VAL_START` / `TEST_START` / `END`, `TARGETS`, `SEGMENT`; `drop_bots`, `heavy_buyers` (flag on history only), `Fold` (`history` / `window`), `folds`, `ground_truth`, `cold_item_share` | `uv run python -m recsys.split` (fold checkpoint) |
 | `src/recsys/metrics.py` | `recall_at_k`, `ndcg_at_k` (K = 10), `evaluate` (one row per ground-truth user), `summarize` (means with 95% CIs), `bootstrap_ci`, `paired_bootstrap` | `uv run python -m recsys.metrics` (sanity checkpoint) |
-| `src/recsys/recommender.py` | `Recommender` protocol: `name`, `fit(history)`, `recommend(user_ids, k)` -> `user_id`, `items` | imported only |
+| `src/recsys/recommender.py` | `Recommender` protocol: `name`, `fit(history)`, `recommend(user_ids, k)` -> `user_id`, `items`; `WithFallback(primary, fallback)` fills short lists from a second model | imported only |
+| `src/recsys/baselines.py` | `Popularity(lookback_days)` (distinct users per item), `RecentlyViewed`; `main()` scores them on the val fold with paired bootstraps and the heavy-buyer check | `uv run python -m recsys.baselines` |
 | `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
@@ -76,8 +77,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 1 | Repo and data | Done |
 | 2 | Signal noise, bot cap, split windows, eval users, already-seen share (`explore.py`) | Done |
 | 3 | `split.py`, `metrics.py`, bootstrap, leakage test, CI fixture | Done |
-| 4 | Baselines on both targets | **Next** |
-| 5 | Item-item cosine | |
+| 4 | Baselines on both targets | Done |
+| 5 | Item-item cosine | **Next** |
 | 6 | ALS with per-event weights | |
 | 7 | MLflow tracking and `champion` gate (CI must exclude zero) | |
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | |
@@ -240,3 +241,92 @@ The last row matches the textbook width 1.96 x sqrt(0.25 / n), which confirms th
 - Add them to `MODELS` in `tests/test_leakage.py`.
 - Score on the **val fold**, both targets, all / returning / new, with CIs.
 - Robustness check from step 2: main metric with and without the 96 heavy buyers (flag computed on history only).
+
+## Step 4 results
+
+Produced by `uv run python -m recsys.baselines`. **Val fold only**; the test fold was not touched. Recall@10 and NDCG@10, 95% CIs from 1,000 bootstrap resamples of users.
+
+### Models
+
+| Model | What it recommends |
+|---|---|
+| `popularity` | The same 10 items for everyone: most **distinct users** over all history |
+| `popularity_last_3_days` | Same, counting only the last 3 days of history (ends at the latest history event, so the model never needs the cutoff) |
+| `recently_viewed` | The user's own history items, newest last interaction first (any event type); users with no history get nothing |
+| `recently_viewed+popularity_last_3_days` | `WithFallback`: recently viewed first, empty slots filled with 3-day popularity (the fallback is asked for 2k items so k distinct ones always remain) |
+
+### a. Popularity window (primary target, all 3,894 users)
+
+| Window | Recall | NDCG | Paired vs all-time (recall) | Business recall |
+|---|---|---|---|---|
+| all history | 0.009 | 0.003 | — | 0.009 |
+| 3 days | 0.017 | 0.008 | +0.008 [+0.005, +0.011] | 0.019 |
+| 7 days | 0.015 | 0.007 | +0.006 [+0.004, +0.009] | 0.014 |
+| 14 days | 0.015 | 0.007 | +0.006 [+0.004, +0.008] | 0.015 |
+| 21 days | 0.018 | 0.008 | +0.008 [+0.006, +0.011] | 0.017 |
+
+- Every window beats all-time popularity on both targets (paired CIs above zero). Demand drifts: item 5411 is #1 all-time but #8 over the last 14 days.
+- The windows are **tied** with each other: within 0.003, overlapping CIs, and a non-monotonic zig-zag (3 > 7 = 14 < 21) that looks like noise, not a real optimum.
+- **3 days kept.** Watch-out: a 3-day ranking rests on little data, so the test-fold refit (last 3 days before 2015-09-04) could land on an unusual weekend or promotion.
+- Popularity is still about 180x better than random (10 / 214k items ≈ 0.00005).
+
+### b. Main table, primary target (add-to-cart or purchase)
+
+| Model | All (3,894) | Returning (485) | New (3,409) |
+|---|---|---|---|
+| popularity (all history) | 0.009 [0.007, 0.012] | 0.018 [0.008, 0.030] | 0.008 [0.005, 0.011] |
+| popularity_last_3_days | 0.017 [0.013, 0.021] | 0.030 [0.017, 0.046] | 0.016 [0.012, 0.020] |
+| recently_viewed | 0.031 [0.025, 0.036] | 0.245 [0.208, 0.281] | 0.000 |
+| **recently_viewed+popularity_last_3_days** | **0.046 [0.040, 0.052]** | **0.259 [0.221, 0.295]** | **0.016 [0.012, 0.020]** |
+
+Recall@10 shown. NDCG@10 for the combination: all 0.033 [0.028, 0.038] · returning 0.215 [0.181, 0.248] · new 0.007.
+
+Paired difference against `popularity_last_3_days` (recall):
+
+| Model | All | Returning |
+|---|---|---|
+| popularity (all history) | -0.008 [-0.011, -0.005] | -0.012 [-0.022, -0.004] |
+| recently_viewed | +0.013 [+0.007, +0.020] | +0.215 [+0.176, +0.252] |
+| combination | +0.029 [+0.024, +0.034] | +0.229 [+0.192, +0.264] |
+
+Business target (purchase, 1,131 users: 193 returning, 938 new), recall: 3-day popularity 0.019 · recently viewed 0.052 (returning 0.306) · combination **0.069 [0.054, 0.083]** (returning 0.313 [0.248, 0.384], new 0.018); combination vs 3-day popularity +0.049 [+0.037, +0.062].
+
+Checks that held: recently viewed scores exactly 0 for new users, and its "all" value equals returning x 485 / 3,894; the combination's new-user row is identical to 3-day popularity; its returning score can only be >= recently viewed (the fill uses empty slots only), and it is (0.245 -> 0.259).
+
+### c. Heavy-buyer robustness check
+
+Flag computed on `val.history` only: **90** heavy buyers (of 96 over the whole period); all are returning by construction. Only **9** are graded per target. Scores re-summarized without them (no refit; popularity counts each user once).
+
+| Model, returning users | Primary recall with -> without | Business recall with -> without |
+|---|---|---|
+| popularity_last_3_days | 0.030 -> 0.029 | 0.026 -> 0.024 |
+| recently_viewed | 0.245 -> 0.249 | 0.306 -> 0.321 |
+| combination | 0.259 -> 0.264 | 0.313 -> 0.329 |
+
+Every "without" value stays inside the "with" 95% CI (the decision rule; a convention, not a formal test, since the groups share 98% of users): **robust**. Scores rise slightly without them, so heavy buyers were not inflating results: from the totals (485 x 0.259 ≈ 476 x 0.264) the 9 removed users score near zero, plausibly because resellers buy items they never viewed before. Limit: 9 users is a weak check.
+
+### What it means
+
+- Returning users mostly come back for items they already looked at: recently viewed is 8x 3-day popularity on them. NDCG close to recall means "most recent first" is the right order.
+- 88% of evaluation users are new and get only popularity; their ceiling from non-personalized methods is about 0.016.
+- The combination wins even on all users because the returning gain (+0.215 x 485/3,894 ≈ +0.027) outweighs giving new users nothing in plain recently viewed (-0.016 x 3,409/3,894 ≈ -0.014).
+
+### Tests (`uv run pytest -v`: 38 passed)
+
+- `test_leakage.py`: `MODELS` holds zero-argument factories: `popularity`, `popularity_last_3_days`, `recently_viewed`, the combination; all pass the canary check. `MostPopularStub` removed; the negative control uses `Popularity`.
+- `test_split.py`: `heavy_buyers` flags only fixture user 4, and no one when the busy day is outside the history passed in.
+
+### Decisions for step 5
+
+| Decision | Value |
+|---|---|
+| Reference popularity | `Popularity(lookback_days=3)` |
+| The bar | `recently_viewed+popularity_last_3_days`: primary recall@10 **0.259** returning · **0.046** all · 0.016 new |
+| Comparison | Paired bootstrap against the bar (not against plain popularity), on all and returning users; primary target decides |
+| Heavy buyers | Stay in; re-run the check for each new model |
+
+### Open items for step 5
+
+- Item-item cosine implementing `Recommender`, fit on `val.history` only; wrap it as `WithFallback(ItemItem(), Popularity(lookback_days=3))` so new users still get recommendations.
+- Add it to `MODELS` in `tests/test_leakage.py` and to `main()`'s comparison.
+- To be useful it must beat 0.259 on returning users; it cannot help new users (no history to start from).
