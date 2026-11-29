@@ -27,3 +27,42 @@ class Recommender(Protocol):
         scores a missing user as 0 either way.
         """
         ...
+
+
+class WithFallback:
+    """Fill each user's list from ``primary``, then top it up from ``fallback``.
+
+    Fallback items already in the list are skipped. Users the primary model
+    leaves out get the fallback list alone. Reused in later steps: item-item
+    and ALS with a popularity fill, and the API's popularity fallback.
+    """
+
+    def __init__(self, primary: Recommender, fallback: Recommender) -> None:
+        self.primary = primary
+        self.fallback = fallback
+        self.name = f"{primary.name}+{fallback.name}"
+
+    def fit(self, history: pl.DataFrame) -> Self:
+        self.primary.fit(history)
+        self.fallback.fit(history)
+        return self
+
+    def recommend(self, user_ids: Sequence[int], k: int) -> pl.DataFrame:
+        user_ids = list(user_ids)
+        primary = self.primary.recommend(user_ids, k)
+        # 2k: at most k primary items can collide with fallback items, so
+        # 2k fallback items always leave at least k distinct ones.
+        fallback = self.fallback.recommend(user_ids, 2 * k)
+        first = dict(zip(primary["user_id"], primary["items"].to_list(), strict=True))
+        backup = dict(
+            zip(fallback["user_id"], fallback["items"].to_list(), strict=True)
+        )
+        # dict.fromkeys keeps the first occurrence of each item, in order.
+        merged = [
+            list(dict.fromkeys(first.get(user, []) + backup.get(user, [])))[:k]
+            for user in user_ids
+        ]
+        return pl.DataFrame(
+            {"user_id": user_ids, "items": merged},
+            schema={"user_id": pl.Int64, "items": pl.List(pl.Int64)},
+        )

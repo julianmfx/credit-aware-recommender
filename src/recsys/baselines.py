@@ -13,6 +13,7 @@ import polars as pl
 
 from recsys.data import EVENTS_PARQUET
 from recsys.metrics import METRICS, K, evaluate, paired_bootstrap, summarize
+from recsys.recommender import WithFallback
 from recsys.split import TARGETS, drop_bots, folds, ground_truth
 
 
@@ -93,7 +94,11 @@ def main() -> None:
 
     # Reference = the popularity window kept in step 4 (3, 7, 14, 21 days tied).
     reference = Popularity(lookback_days=3)
-    challengers = [Popularity(), RecentlyViewed()]
+    challengers = [
+        Popularity(),
+        RecentlyViewed(),
+        WithFallback(RecentlyViewed(), Popularity(lookback_days=3)),
+    ]
     models = [reference, *challengers]
 
     print(f"Val fold: fit on {val.history.height:,} history events")
@@ -125,7 +130,7 @@ def main() -> None:
                 for metric in METRICS:
                     mean, lo, hi = paired_bootstrap(a, b, metric)
                     print(
-                        f"   {challenger.name:<16} {segment:<10} {metric:<6}"
+                        f"   {challenger.name:<38} {segment:<10} {metric:<6}"
                         f" {mean:+.3f}  [{lo:+.3f}, {hi:+.3f}]"
                     )
 
