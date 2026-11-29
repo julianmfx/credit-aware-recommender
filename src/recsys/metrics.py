@@ -3,7 +3,9 @@
 Recall@K and NDCG@K with binary relevance (an item is relevant or not).
 ``evaluate`` returns one row per ground-truth user; users a model gave no
 recommendations score 0, never dropped. ``summarize`` averages per user
-(each user counts once), overall and per segment.
+(each user counts once), overall and per segment, with bootstrap CIs.
+``paired_bootstrap`` gives the CI of the per-user difference between two
+models: the basis of the champion gate (the CI must exclude zero).
 
 Run: uv run python -m recsys.metrics   (sanity checkpoint on the val fold)
 """
@@ -11,12 +13,18 @@ Run: uv run python -m recsys.metrics   (sanity checkpoint on the val fold)
 import math
 from collections.abc import Sequence
 
+import numpy as np
 import polars as pl
 
 from recsys.data import EVENTS_PARQUET
-from recsys.split import drop_bots, folds, ground_truth
+from recsys.split import SEGMENT, drop_bots, folds, ground_truth
 
 K = 10
+METRICS = ("recall", "ndcg")
+
+N_BOOT = 1000  # resamples of users
+ALPHA = 0.05  # 95% interval
+SEED = 42  # fixed: identical numbers on every run
 
 
 def _top_k(recommended: Sequence[int], k: int) -> Sequence[int]:
@@ -85,21 +93,67 @@ def evaluate(recs: pl.DataFrame, truth: pl.DataFrame, k: int = K) -> pl.DataFram
     )
 
 
+def bootstrap_ci(
+    values: np.ndarray, n_boot: int = N_BOOT, alpha: float = ALPHA, seed: int = SEED
+) -> tuple[float, float, float]:
+    """Mean of per-user values and its percentile bootstrap CI: (mean, lo, hi).
+
+    Draws n_boot samples of n users with replacement, takes each sample's
+    mean, and cuts alpha/2 off each end of those means.
+    """
+    values = np.asarray(values, dtype=float)
+    n = values.size
+    if n == 0:
+        return math.nan, math.nan, math.nan
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(n_boot, n))  # each row is one resample
+    means = values[idx].mean(axis=1)
+    lo, hi = np.quantile(means, [alpha / 2, 1 - alpha / 2])
+    return float(values.mean()), float(lo), float(hi)
+
+
+def paired_bootstrap(
+    a: pl.DataFrame,
+    b: pl.DataFrame,
+    metric: str = "recall",
+    n_boot: int = N_BOOT,
+    alpha: float = ALPHA,
+    seed: int = SEED,
+) -> tuple[float, float, float]:
+    """Mean per-user difference a - b with its bootstrap CI: (mean, lo, hi).
+
+    a and b are outputs of ``evaluate`` on the same ground truth. Pairing by
+    user cancels user difficulty (easy users are easy for both models), so
+    the CI is much narrower than comparing two separate CIs.
+    """
+    if not a["user_id"].sort().equals(b["user_id"].sort()):
+        raise ValueError("a and b must score exactly the same users")
+    joined = a.select("user_id", metric).join(
+        b.select("user_id", pl.col(metric).alias("b")), on="user_id"
+    )
+    diff = (joined[metric] - joined["b"]).to_numpy()
+    return bootstrap_ci(diff, n_boot, alpha, seed)
+
+
+def _summary_row(name: str, per_user: pl.DataFrame) -> dict[str, object]:
+    row: dict[str, object] = {"segment": name, "users": per_user.height}
+    for metric in METRICS:
+        mean, lo, hi = bootstrap_ci(per_user[metric].to_numpy())
+        row |= {metric: mean, f"{metric}_lo": lo, f"{metric}_hi": hi}
+    return row
+
+
 def summarize(per_user: pl.DataFrame) -> pl.DataFrame:
-    """Mean recall and ndcg with user counts: all users, then each segment."""
-    stats = (
-        pl.len().alias("users"),
-        pl.col("recall").mean(),
-        pl.col("ndcg").mean(),
-    )
-    overall = per_user.select(pl.lit("all").alias("segment"), *stats)
-    by_segment = (
-        per_user.group_by("segment")
-        .agg(*stats)
-        .sort("segment")
-        .with_columns(pl.col("segment").cast(pl.String))
-    )
-    return pl.concat([overall, by_segment])
+    """User counts, mean recall and ndcg with 95% CIs: all users, then each segment.
+
+    Each segment is resampled on its own users only.
+    """
+    rows = [_summary_row("all", per_user)]
+    for segment in SEGMENT.categories:
+        rows.append(
+            _summary_row(segment, per_user.filter(pl.col("segment") == segment))
+        )
+    return pl.DataFrame(rows)
 
 
 def main() -> None:
@@ -112,15 +166,27 @@ def main() -> None:
     val, _ = folds(events)
     truth = ground_truth(val, "primary")
 
-    # Two fake "models" that bound the range: plumbing check, not results.
+    # Fake "models" to check the tool, not results:
+    # oracle = copies the answers; nothing = empty; half = oracle for even ids.
     oracle = truth.select("user_id", pl.col("relevant").alias("items"))
     nothing = oracle.head(0)
-    for name, recs, expected in (
-        ("oracle (recommends the answers)", oracle, "1.0"),
-        ("no recommendations", nothing, "0.0"),
+    half = oracle.filter(pl.col("user_id") % 2 == 0)
+
+    scored = {}
+    for step, name, recs, expected in (
+        (2, "oracle", oracle, "1.0, CI 1.0-1.0"),
+        (3, "nothing", nothing, "0.0, CI 0.0-0.0"),
+        (4, "half", half, "~0.5; CI narrower for 'all' than for 'returning'"),
     ):
-        print(f"\n2. Val fold, primary target, {name}: expect {expected} everywhere")
-        print(summarize(evaluate(recs, truth)))
+        scored[name] = evaluate(recs, truth)
+        print(f"\n{step}. Val fold, primary target, {name}: expect {expected}")
+        print(summarize(scored[name]))
+
+    print("\n5. Paired bootstrap, per-user difference a - b (mean, 95% CI)")
+    for a, b in (("oracle", "nothing"), ("half", "nothing"), ("oracle", "half")):
+        for metric in METRICS:
+            mean, lo, hi = paired_bootstrap(scored[a], scored[b], metric)
+            print(f"   {a} - {b:<8} {metric:<6} {mean:.3f}  [{lo:.3f}, {hi:.3f}]")
 
 
 if __name__ == "__main__":
