@@ -1,6 +1,8 @@
-"""Non-personalized and history-based baselines (step 4).
+"""Non-personalized and history-based baselines (step 4) and the val comparison.
 
-Every later model must beat these on the val fold.
+``main()`` scores the baselines and every later model on the val fold. The
+bar is recently viewed with a 3-day popularity fill; each new model is
+compared with it by a paired bootstrap.
 
 Run: uv run python -m recsys.baselines   (val-fold scores; never the test fold)
 """
@@ -12,6 +14,7 @@ from typing import Self
 import polars as pl
 
 from recsys.data import EVENTS_PARQUET
+from recsys.item_item import ItemItem
 from recsys.metrics import (
     METRICS,
     K,
@@ -144,14 +147,19 @@ def main() -> None:
     events = drop_bots(pl.read_parquet(EVENTS_PARQUET))
     val, _ = folds(events)  # the test fold is never used while developing
 
-    # Reference = the popularity window kept in step 4 (3, 7, 14, 21 days tied).
-    reference = Popularity(lookback_days=3)
+    # Step-4 baselines: shown in the table for context, not paired.
+    baselines = [Popularity(lookback_days=3), Popularity(), RecentlyViewed()]
+    # The bar from step 4; every new model is paired against it.
+    bar = WithFallback(RecentlyViewed(), Popularity(lookback_days=3))
     challengers = [
-        Popularity(),
-        RecentlyViewed(),
-        WithFallback(RecentlyViewed(), Popularity(lookback_days=3)),
+        # Step 5 as decided: neighbours first, popularity fills the rest.
+        WithFallback(ItemItem(), Popularity(lookback_days=3)),
+        # Recently viewed first, neighbours fill its empty slots, then popularity.
+        WithFallback(
+            WithFallback(RecentlyViewed(), ItemItem()), Popularity(lookback_days=3)
+        ),
     ]
-    models = [reference, *challengers]
+    models = [*baselines, bar, *challengers]
 
     # Robustness check: flagged on history only, so every flagged user is returning.
     flagged = heavy_buyers(val.history)
@@ -171,22 +179,24 @@ def main() -> None:
         print(f"\n{target} target: recall@{K} and ndcg@{K}, 95% CIs")
         print(_table(scored))
 
-        print(f"Paired difference, model - {reference.name}")
+        print(f"Paired difference, model - {bar.name}")
         for challenger in challengers:
             for segment in ("all", "returning"):
-                a, b = scored[challenger.name], scored[reference.name]
+                a, b = scored[challenger.name], scored[bar.name]
                 if segment != "all":
                     a = a.filter(pl.col("segment") == segment)
                     b = b.filter(pl.col("segment") == segment)
                 for metric in METRICS:
                     mean, lo, hi = paired_bootstrap(a, b, metric)
                     print(
-                        f"   {challenger.name:<38} {segment:<10} {metric:<6}"
+                        f"   {challenger.name:<48} {segment:<10} {metric:<6}"
                         f" {mean:+.3f}  [{lo:+.3f}, {hi:+.3f}]"
                     )
 
         # Same scores, heavy buyers removed from grading. No refit: popularity
         # counts each user once, so ~100 of 1.15M users barely change it.
+        # Item-item is not refit either: their co-occurrences stay in the
+        # neighbours, so this checks grading only, not training.
         returning = truth.filter(pl.col("segment") == "returning")
         heavy_count = returning.join(flagged, on="user_id", how="semi").height
         print(

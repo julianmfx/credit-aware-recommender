@@ -9,10 +9,11 @@ import polars as pl
 import pytest
 
 from recsys.baselines import Popularity, RecentlyViewed
+from recsys.item_item import ItemItem
 from recsys.recommender import Recommender, WithFallback
 from recsys.split import Fold, drop_bots, folds
 
-# One zero-argument factory per model; add item-item (step 5) and ALS (step 6).
+# One zero-argument factory per model; add ALS (step 6).
 MODELS = [
     pytest.param(Popularity, id="popularity"),
     pytest.param(lambda: Popularity(lookback_days=3), id="popularity_last_3_days"),
@@ -20,6 +21,16 @@ MODELS = [
     pytest.param(
         lambda: WithFallback(RecentlyViewed(), Popularity(lookback_days=3)),
         id="recently_viewed+popularity_last_3_days",
+    ),
+    pytest.param(
+        lambda: WithFallback(ItemItem(), Popularity(lookback_days=3)),
+        id="item_item+popularity_last_3_days",
+    ),
+    pytest.param(
+        lambda: WithFallback(
+            WithFallback(RecentlyViewed(), ItemItem()), Popularity(lookback_days=3)
+        ),
+        id="recently_viewed+item_item+popularity_last_3_days",
     ),
 ]
 
