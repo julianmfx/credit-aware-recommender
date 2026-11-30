@@ -28,6 +28,8 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | Time boundaries | Cut at 03:00 UTC | The export starts and ends at 03:00 UTC, i.e. midnight in UTC+3 |
 | Position bias / IPS | Documented as not possible | RetailRocket has no impression logs |
 | Kubernetes, LightGBM ranker | Out of scope for the day; interview talking points | Time |
+| MLflow store (step 7) | Local SQLite file `mlruns/mlflow.db`; no tracking server, no Docker, no model registry, no Airflow | One person, one laptop, fixed dataset. Production would use a shared server (Postgres + S3), a registry alias `champion`, and a scheduler; switching is one line (`TRACKING_URI`). Interview talking points |
+| Champion gate (step 7) | `tracking.promoted`: promote only if the paired recall@10 CI (challenger - champion), returning users, primary target, has lower bound > 0 (touching zero fails) | A rule in code, so no model is argued in; the CI must show a real gain, not a tie |
 | Bots (step 2) | Drop users with >= 100 events in one local day **and** no purchases (40 users) | Crawler behaviour; costs 0 purchases |
 | Heavy buyers (step 2) | Keep users with >= 100 events in one day who buy (96 users) in training and evaluation; only a robustness check without them | Their purchases are real demand (24% of all transactions) |
 | Split windows (step 2) | train < 2015-08-21 · val < 2015-09-04 · test < 2015-09-18, all at 03:00 UTC | 108 / 14 / 14 days; val and test balanced |
@@ -35,7 +37,7 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | Comparison rule (steps 4-6) | Paired bootstrap of each challenger against the current champion; the primary target on returning users decides; business target and all users reported alongside | Pairing cancels user difficulty; only returning users can differ between personalized models |
 | Model shapes (steps 5-6) | Each personalized model is scored twice: alone with a 3-day popularity fill, and as the fill after recently viewed | Alone tests "can it replace recently viewed"; as the fill tests "does it beat popularity in the empty slots" |
 | ALS settings (step 6) | Add-to-cart weight 30 (tuned on val from {5, 15, 30}); view 1, transaction 30, 64 factors, regularization 0.01, 15 iterations, seed 42 fixed | Weight 30 best; 5 worse with a paired CI below zero, 15 tied |
-| Champion after step 6 | `recently_viewed+popularity_last_3_days` (primary recall@10: 0.259 returning, 0.046 all, 0.016 new) | Item-item and ALS tie it at best as the fill (-0.009 and -0.004, CIs contain zero) and lose clearly alone |
+| Champion after step 7 | `recently_viewed+popularity_last_3_days` (primary recall@10: 0.259 returning, 0.046 all, 0.016 new) | Confirmed by the gate: 0 of 7 challengers promoted. Item-item and ALS tie it at best as the fill (-0.009 and -0.004, CIs contain zero) and lose clearly alone |
 
 **Never cut:** temporal split, baselines, bootstrap CIs, leakage test, README.
 **Protected:** credit re-ranking stage.
@@ -71,11 +73,12 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/explore.py` | One-off step-2 analysis (not part of the pipeline): signal noise, bot profile, split windows, eval users, already-seen share | `uv run python -m recsys.explore` |
 | `src/recsys/split.py` | `VAL_START` / `TEST_START` / `END`, `TARGETS`, `SEGMENT`; `drop_bots`, `heavy_buyers` (flag on history only), `Fold` (`history` / `window`), `folds`, `ground_truth`, `cold_item_share` | `uv run python -m recsys.split` (fold checkpoint) |
 | `src/recsys/metrics.py` | `recall_at_k`, `ndcg_at_k` (K = 10), `evaluate` (one row per ground-truth user), `summarize` (means with 95% CIs), `bootstrap_ci`, `paired_bootstrap` | `uv run python -m recsys.metrics` (sanity checkpoint) |
-| `src/recsys/recommender.py` | `Recommender` protocol: `name`, `fit(history)`, `recommend(user_ids, k)` -> `user_id`, `items`; `WithFallback(primary, fallback)` fills short lists from a second model | imported only |
-| `src/recsys/baselines.py` | `Popularity(lookback_days)` (distinct users per item), `RecentlyViewed`; `main()` scores the baselines and every later model on the val fold, pairs each new model against the bar, and runs the heavy-buyer check | `uv run python -m recsys.baselines` |
+| `src/recsys/recommender.py` | `Recommender` protocol: `name`, `fit(history)`, `recommend(user_ids, k)` -> `user_id`, `items`, `params()` -> settings keyed `<name>.<argument>`; `WithFallback(primary, fallback)` fills short lists from a second model and merges both parts' params | imported only |
+| `src/recsys/baselines.py` | `Popularity(lookback_days)` (distinct users per item), `RecentlyViewed`; model lists `baselines()`, `bar()` (the champion), `challengers()`; `main()` scores them all on the val fold, pairs each challenger against the bar, and runs the heavy-buyer check (terminal only, no MLflow) | `uv run python -m recsys.baselines` |
 | `src/recsys/item_item.py` | `ItemItem`: summed cosine over the user's history items, self-similarity removed; sparse, scored per chunk of users without building the item x item matrix | imported only |
 | `src/recsys/als.py` | `ALS(addtocart_weight)`: implicit ALS (`implicit`, CPU), confidence = 1 + summed event weights per pair, seen items allowed; `main()` tunes the add-to-cart weight on the val fold | `uv run python -m recsys.als` |
-| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py` | `uv run pytest -v` |
+| `src/recsys/tracking.py` | The only module that imports MLflow. `promoted(paired)` (the champion gate); `main()` fits every model once and logs one MLflow run per model and target on the val fold (params, recall/NDCG with CIs per segment, paired differences against the champion, `gate` tag), then prints the gate table and verdict | `uv run python -m recsys.tracking`; browse with `uv run mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db` (experiment `recsys-val`, Runs tab, not Traces) |
+| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py`, `test_tracking.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
 
@@ -99,8 +102,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 4 | Baselines on both targets | Done |
 | 5 | Item-item cosine | Done |
 | 6 | ALS with per-event weights | Done |
-| 7 | MLflow tracking and `champion` gate (CI must exclude zero) | **Next** |
-| 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | |
+| 7 | MLflow tracking and `champion` gate (CI must exclude zero) | Done |
+| 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | **Next** |
 | 9 | FastAPI and latency (p50/p95/p99) | |
 | 10 | CI: ruff and pytest on the fixture | |
 | 11 | README (45 min) | |
@@ -497,3 +500,56 @@ Same 90 flagged users, 9 graded per target. ALS recall on returning users: prima
 - MLflow tracking: one run per model and target on the val fold; log parameters (e.g. cart weight, factors, lookback days), recall and NDCG with CIs per segment, and the paired difference against the champion.
 - `champion` gate: a challenger is promoted only if its paired recall CI against the current champion on returning users, primary target, excludes zero (lower bound > 0). Current champion: `recently_viewed+popularity_last_3_days`; with the step-5 and step-6 numbers, nobody is promoted.
 - ALS is reproducible with a fixed seed (0.143 in two separate runs), so logged runs can be compared.
+
+## Step 7 results
+
+MLflow tracking and the champion gate (`uv run python -m recsys.tracking`). Val fold only; the test fold is never touched.
+
+### What is logged (experiment `recsys-val`, 16 runs = 8 models x 2 targets)
+
+| Kind | Content |
+|---|---|
+| Run name | `<model name> \| <target>` |
+| Tags | `fold=val`, `target`, `model`, `role` (`champion` / `challenger`), `gate` (`promoted` / `not_promoted`, challengers on the primary target only) |
+| Params | `k` plus `model.params()`, e.g. `als_cart_30.addtocart_weight=30`, `als_cart_30.seed=42`, `popularity_last_3_days.lookback_days=3` |
+| Metrics | `users_<segment>`; `recall_<segment>` and `ndcg_<segment>` with `_lo` / `_hi`; challengers also `paired_recall_<segment>` and `paired_ndcg_<segment>` with `_lo` / `_hi` (segments: all, returning, new) |
+
+Every model is fit once; both targets reuse the fit.
+
+### a. Gate: paired recall@10, returning users (485), primary target, model - champion
+
+| Challenger | Difference [95% CI] | Reading | Promoted |
+|---|---|---|---|
+| popularity_last_3_days | -0.229 [-0.264, -0.192] | worse | no |
+| popularity | -0.241 [-0.276, -0.203] | worse | no |
+| recently_viewed | -0.014 [-0.024, -0.006] | worse | no |
+| item_item+popularity_last_3_days | -0.177 [-0.213, -0.144] | worse | no |
+| recently_viewed+item_item+popularity_last_3_days | -0.009 [-0.019, +0.001] | tie | no |
+| als_cart_30+popularity_last_3_days | -0.116 [-0.146, -0.086] | worse | no |
+| recently_viewed+als_cart_30+popularity_last_3_days | -0.004 [-0.015, +0.006] | tie | no |
+
+Verdict: `Champion stays: recently_viewed+popularity_last_3_days (0 of 7 challengers promoted)`. Champion, primary recall@10: 0.259 [0.221, 0.295] returning, 0.046 all, 0.016 new.
+
+### b. Checks
+
+- Reproducible: a second `recsys.tracking` run printed the identical gate table (ALS fill -0.004 [-0.015, +0.006] both times).
+- Refactor safe: `recsys.baselines` (model lists moved into `baselines()`, `bar()`, `challengers()`) prints exactly the step-6 numbers on both targets, heavy-buyer check included (90 flagged, 9 graded per target, robust).
+
+### What it means
+
+- **"Not promoted" has two meanings**, and the write-up should say which. CI crosses zero (the item-item and ALS fills): a tie we cannot separate with 485 users. CI entirely below zero (e.g. `recently_viewed` alone, -0.014 [-0.024, -0.006]): clearly worse. The gate treats both the same, which is right: only a proven gain promotes.
+- `recently_viewed` alone vs the champion shows the 3-day popularity fill is a real gain for returning users with short histories, not noise.
+- The gate judges the primary target only; the business-target tie (ALS fill +0.003 [-0.008, +0.016]) is logged but does not count.
+- Interview talking point: the gate is a rule in code, so promotion is auditable (every run has params, CIs and the git commit). In production: a shared MLflow server, a registry alias `champion` moved only when the gate passes, and a scheduler (e.g. Airflow) running fit -> track -> gate -> deploy.
+
+### Tests (`uv run pytest -v`: 59 passed; `uv run ruff check src tests`: all checks passed)
+
+- `test_tracking.py` (4): gate promotes at lo = +0.001; keeps the champion when the CI crosses zero (-0.015, +0.006); strict at exactly 0; `WithFallback(ALS(), Popularity(lookback_days=3)).params()` is the expected 6-key dict.
+- `test_leakage.py`: the interface test now also checks `params()` on all 8 models.
+
+### Open items for step 8
+
+- Credit re-ranking on top of the champion, behind a `RiskModel` interface with a seeded, clearly labelled stub (allies and price by category, credit tier, P(default)). Simulated values never enter training features or the main results table.
+- Item -> category needs the point-in-time join on `item_properties` (`categoryid`).
+- Credit-line filter: never recommend an item the user cannot afford in installments; score = margin x (1 - risk) style re-rank.
+- Report the recall cost of the re-rank against the plain champion (paired, val fold) and a sensitivity chart over the risk weight; log the runs to MLflow with the risk settings as params.
