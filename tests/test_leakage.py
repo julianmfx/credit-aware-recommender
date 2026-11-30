@@ -8,12 +8,13 @@ if it is ever recommended, the model saw events after the cutoff.
 import polars as pl
 import pytest
 
+from recsys.als import ALS
 from recsys.baselines import Popularity, RecentlyViewed
 from recsys.item_item import ItemItem
 from recsys.recommender import Recommender, WithFallback
 from recsys.split import Fold, drop_bots, folds
 
-# One zero-argument factory per model; add ALS (step 6).
+# One zero-argument factory per model scored in baselines.main().
 MODELS = [
     pytest.param(Popularity, id="popularity"),
     pytest.param(lambda: Popularity(lookback_days=3), id="popularity_last_3_days"),
@@ -31,6 +32,16 @@ MODELS = [
             WithFallback(RecentlyViewed(), ItemItem()), Popularity(lookback_days=3)
         ),
         id="recently_viewed+item_item+popularity_last_3_days",
+    ),
+    pytest.param(
+        lambda: WithFallback(ALS(), Popularity(lookback_days=3)),
+        id="als_cart_30+popularity_last_3_days",
+    ),
+    pytest.param(
+        lambda: WithFallback(
+            WithFallback(RecentlyViewed(), ALS()), Popularity(lookback_days=3)
+        ),
+        id="recently_viewed+als_cart_30+popularity_last_3_days",
     ),
 ]
 

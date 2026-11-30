@@ -1956,6 +1956,7 @@ dependencies = [
     { name = "pyarrow" },
     { name = "python-dotenv" },
     { name = "scipy" },
+    { name = "threadpoolctl" },
     { name = "uvicorn" },
 ]
 
@@ -1978,6 +1979,7 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "scipy", specifier = ">=1.18.1" },
+    { name = "threadpoolctl", specifier = ">=3.8.0" },
     { name = "uvicorn", specifier = ">=0.54.0" },
 ]
 

@@ -13,6 +13,7 @@ from typing import Self
 
 import polars as pl
 
+from recsys.als import ALS
 from recsys.data import EVENTS_PARQUET
 from recsys.item_item import ItemItem
 from recsys.metrics import (
@@ -158,6 +159,11 @@ def main() -> None:
         WithFallback(
             WithFallback(RecentlyViewed(), ItemItem()), Popularity(lookback_days=3)
         ),
+        # Step 6, add-to-cart weight 30 (tuned in recsys.als): same two shapes.
+        WithFallback(ALS(), Popularity(lookback_days=3)),
+        WithFallback(
+            WithFallback(RecentlyViewed(), ALS()), Popularity(lookback_days=3)
+        ),
     ]
     models = [*baselines, bar, *challengers]
 
@@ -189,7 +195,7 @@ def main() -> None:
                 for metric in METRICS:
                     mean, lo, hi = paired_bootstrap(a, b, metric)
                     print(
-                        f"   {challenger.name:<48} {segment:<10} {metric:<6}"
+                        f"   {challenger.name:<50} {segment:<10} {metric:<6}"
                         f" {mean:+.3f}  [{lo:+.3f}, {hi:+.3f}]"
                     )
 
