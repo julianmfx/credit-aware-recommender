@@ -12,6 +12,7 @@ from recsys.als import ALS
 from recsys.baselines import Popularity, RecentlyViewed
 from recsys.item_item import ItemItem
 from recsys.recommender import Recommender, WithFallback
+from recsys.rerank import CreditRerank
 from recsys.split import Fold, drop_bots, folds
 
 # One zero-argument factory per model scored in baselines.main().
@@ -42,6 +43,13 @@ MODELS = [
             WithFallback(RecentlyViewed(), ALS()), Popularity(lookback_days=3)
         ),
         id="recently_viewed+als_cart_30+popularity_last_3_days",
+    ),
+    # Step 8: credit re-rank on the champion (empty catalog: default prices).
+    pytest.param(
+        lambda: CreditRerank(
+            WithFallback(RecentlyViewed(), Popularity(lookback_days=3)), weight=0.5
+        ),
+        id="recently_viewed+popularity_last_3_days+credit_w0.5",
     ),
 ]
 

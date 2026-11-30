@@ -42,7 +42,7 @@ def _segment(per_user: pl.DataFrame, segment: str) -> pl.DataFrame:
     return per_user if segment == "all" else per_user.filter(pl.col("segment") == segment)
 
 
-def _score_metrics(per_user: pl.DataFrame) -> dict[str, float]:
+def score_metrics(per_user: pl.DataFrame) -> dict[str, float]:
     """recall_returning, recall_returning_lo, recall_returning_hi, ... per segment."""
     logged = {}
     for segment in SEGMENTS:
@@ -55,7 +55,7 @@ def _score_metrics(per_user: pl.DataFrame) -> dict[str, float]:
     return logged
 
 
-def _paired_metrics(
+def paired_metrics(
     per_user: pl.DataFrame, champion: pl.DataFrame
 ) -> dict[str, tuple[float, float, float]]:
     """paired_recall_returning -> (mean, lo, hi), challenger - champion, per segment."""
@@ -100,11 +100,11 @@ def main() -> None:
                     }
                 )
                 mlflow.log_params({"k": K, **model.params()})
-                mlflow.log_metrics(_score_metrics(scored[model.name]))
+                mlflow.log_metrics(score_metrics(scored[model.name]))
                 if is_champion:
                     continue  # paired with itself is 0 by definition
 
-                paired = _paired_metrics(scored[model.name], scored[champion.name])
+                paired = paired_metrics(scored[model.name], scored[champion.name])
                 for name, (mean, lo, hi) in paired.items():
                     mlflow.log_metrics({name: mean, f"{name}_lo": lo, f"{name}_hi": hi})
 
