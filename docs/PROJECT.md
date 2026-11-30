@@ -29,8 +29,8 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | Position bias / IPS | Documented as not possible | RetailRocket has no impression logs |
 | Kubernetes, LightGBM ranker | Out of scope for the day; interview talking points | Time |
 | MLflow store (step 7) | Local SQLite file `mlruns/mlflow.db`; no tracking server, no Docker, no model registry, no Airflow | One person, one laptop, fixed dataset. Production would use a shared server (Postgres + S3), a registry alias `champion`, and a scheduler; switching is one line (`TRACKING_URI`). Interview talking points |
-| Final test evaluation (decided before step 8; weight fixed after step 8) | Step 9, after every val choice is frozen. Only two models: the champion `recently_viewed+popularity_last_3_days`, and `recently_viewed+popularity_last_3_days+credit_w0.25` (credit filter + profit weight 0.25, chosen on val in step 8). Refit on `test.history`, score the test window once, no changes afterwards. The tied ALS fill is **not** scored on test | Scoring several models on test and keeping the best is tuning on test; with a ±0.01 paired CI, the winner would be noise |
-| Credit re-rank (step 8) | `CreditRerank` on the champion: pool 50, credit-line filter on, profit weight **0.25**; stub: lognormal price per category (median 60, sigma 1), 20 allies with commission 0.05-0.25, tiers 40/30/20/10% with lines 50/150/400/1000 and base risk 0.12/0.07/0.04/0.02, P(default) = base x (1 + price/line), seed 42. The champion gate does not apply | Weight 0.25 is a business-flavoured trade-off: +94% simulated profit for -0.014 recall vs the filter alone (0.1 was free: +26%, no recall cost). Rule chosen after seeing the val curve, which the write-up must say. The gate does not apply because the re-rank buys credit safety with recall; it is not trying to win on recall |
+| Final test evaluation (decided before step 8; weight fixed after step 8) | Step 9, after every val choice is frozen. Only two models: the champion `recently_viewed+popularity_last_3_days`, and `recently_viewed+popularity_last_3_days+credit_w0.1` (credit filter + profit weight 0.1, chosen on val in step 8 by realized profit). Refit on `test.history`, score the test window once, no changes afterwards. The tied ALS fill is **not** scored on test | Scoring several models on test and keeping the best is tuning on test; with a ±0.01 paired CI, the winner would be noise |
+| Credit re-rank (step 8) | `CreditRerank` on the champion: pool 50, credit-line filter on, profit weight **0.1**; stub: lognormal price per category (median 60, sigma 1), 20 allies with commission 0.05-0.25, tiers 40/30/20/10% with lines 50/150/400/1000 and base risk 0.12/0.07/0.04/0.02, P(default) = base x (1 + price/line), seed 42. The champion gate does not apply | Rule: highest realized profit (profit of real hits, simulated prices), ties broken by recall. w0.1 is highest on both targets and keeps the filter-only recall. 0.25 was first chosen on shown profit, a flawed metric that assumes users buy whatever is shown; replaced on val once realized profit was measured, which the write-up must say. The gate does not apply because the re-rank buys credit safety with recall; it is not trying to win on recall |
 | Champion gate (step 7) | `tracking.promoted`: promote only if the paired recall@10 CI (challenger - champion), returning users, primary target, has lower bound > 0 (touching zero fails) | A rule in code, so no model is argued in; the CI must show a real gain, not a tie |
 | Bots (step 2) | Drop users with >= 100 events in one local day **and** no purchases (40 users) | Crawler behaviour; costs 0 purchases |
 | Heavy buyers (step 2) | Keep users with >= 100 events in one day who buy (96 users) in training and evaluation; only a robustness check without them | Their purchases are real demand (24% of all transactions) |
@@ -82,7 +82,7 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/tracking.py` | MLflow tracking (also used by `rerank`). `promoted(paired)` (the champion gate); `main()` fits every model once and logs one MLflow run per model and target on the val fold (params, recall/NDCG with CIs per segment, paired differences against the champion, `gate` tag), then prints the gate table and verdict; `score_metrics` / `paired_metrics` are reused by `rerank` | `uv run python -m recsys.tracking`; browse with `uv run mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db` (experiment `recsys-val`, Runs tab, not Traces) |
 | `src/recsys/catalog.py` | `build()` keeps the `categoryid` snapshots from `item_properties` -> `data/processed/item_categories.parquet`; `categories_at(snapshots, cutoff)`: latest category strictly before the cutoff (point in time) | `uv run python -m recsys.catalog` (coverage checkpoint) |
 | `src/recsys/risk.py` | SIMULATED stub: `Pricing(categories)` (price, ally, commission per category; median defaults for unknown items), `RiskModel` protocol (`credit_line`, `p_default`), `StubRisk` (tier from a hash of user_id) | `uv run python -m recsys.risk` (SIMULATED summary) |
-| `src/recsys/rerank.py` | `CreditRerank(base, snapshots, risk, weight, use_filter, pool)`: filter by credit line, score = (1 - w) x position relevance + w x normalized profit; `slots()` shows the numbers behind each slot; `main()` sweeps the weight on the champion, prints real recall and SIMULATED list quality, saves `docs/step8_sensitivity.png`, logs `role=rerank` MLflow runs | `uv run python -m recsys.rerank` |
+| `src/recsys/rerank.py` | `CreditRerank(base, snapshots, risk, weight, use_filter, pool)`: filter by credit line, score = (1 - w) x position relevance + w x normalized profit; `slots()` shows the numbers behind each slot; `main()` sweeps the weight on the champion for both targets, prints real recall and SIMULATED shown vs realized profit (realized = profit of real hits, with CIs and paired vs the champion), saves `docs/step8_sensitivity.png` (one panel per target), logs `role=rerank` MLflow runs | `uv run python -m recsys.rerank` |
 | `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py`, `test_tracking.py`, `test_catalog.py`, `test_risk.py`, `test_rerank.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
@@ -109,7 +109,7 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 6 | ALS with per-event weights | Done |
 | 7 | MLflow tracking and `champion` gate (CI must exclude zero) | Done |
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | Done |
-| 9 | Final test evaluation: champion and champion + credit re-rank (weight 0.25), refit on train + val, scored once | **Next** |
+| 9 | Final test evaluation: champion and champion + credit re-rank (weight 0.1), refit on train + val, scored once | **Next** |
 | 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | |
 | 11 | CI: ruff and pytest on the fixture | |
 | 12 | README (45 min) | |
@@ -572,28 +572,43 @@ Credit re-ranking on the champion. Val fold, primary target; the test fold was n
 
 Category price median 62.4, p10 17.8, p90 205.9 (target ~60 / ~17 / ~216); commission 0.082-0.242 (20 of 20 allies used); 20.9% of history items on the default price. Tiers of the 3,894 users: 39.5 / 30.0 / 20.2 / 10.2%.
 
-### c. Weight sweep (`uv run python -m recsys.rerank`), recall@10
+### c. Weight sweep (`uv run python -m recsys.rerank`), recall@10, returning users
 
-| Setting | Recall all | Recall returning [95% CI] | Paired vs champion, returning | Profit per list (SIM) | P(default) (SIM) | Slots above line (SIM) |
-|---|---|---|---|---|---|---|
-| champion, no filter (sanity) | 0.046 | 0.259 [0.221, 0.295] | 0.000 [0.000, 0.000] | 22.7 | 0.150 | **35.7%** |
-| filter only (w0) | 0.035 | 0.188 [0.155, 0.221] | -0.071 [-0.093, -0.049] | 22.4 | 0.113 | 0% |
-| w0.1 | 0.035 | 0.189 [0.155, 0.220] | -0.071 [-0.092, -0.047] | 28.2 | 0.112 | 0% |
-| **w0.25 (chosen)** | **0.031** | **0.174 [0.142, 0.206]** | **-0.085 [-0.109, -0.061]** | **43.5** | 0.108 | 0% |
-| w0.5 | 0.027 | 0.155 [0.124, 0.185] | -0.104 [-0.131, -0.078] | 58.4 | 0.108 | 0% |
-| w1 | 0.015 | 0.055 [0.036, 0.074] | -0.204 [-0.241, -0.172] | 66.0 | 0.110 | 0% |
+Real outcome (recall) and SIMULATED profit. **Shown** profit = profit of the shown items, position-weighted like NDCG, as if the user bought whatever is shown. **Realized** profit = profit of the recommended items the user really carted (primary) or bought (business): real outcome, simulated price; per user, with 95% CI and paired against the champion. Above the user's line, an item earns 0.
 
-Profit per list = profit of the shown items, position-weighted like NDCG; an item above the user's line earns 0. List length 9.996 for every filtered setting (the pool of 50 is enough). Chart: `docs/step8_sensitivity.png`. Six MLflow runs, `role=rerank`, `simulated=true`, chart attached.
+Primary target (485 returning users):
+
+| Setting | Recall [95% CI] | Paired vs champion | Shown | Realized [95% CI] | Paired realized vs champion |
+|---|---|---|---|---|---|
+| champion, no filter (sanity) | 0.259 [0.221, 0.295] | 0.000 [0.000, 0.000] | 22.7 | 1.27 [0.91, 1.65] | 0.000 |
+| filter only (w0) | 0.188 [0.155, 0.221] | -0.071 [-0.093, -0.049] | 22.4 | 1.28 [0.93, 1.69] | +0.02 [-0.01, +0.07] |
+| **w0.1 (chosen)** | **0.189 [0.155, 0.220]** | **-0.071 [-0.092, -0.047]** | 28.2 | **1.31 [0.94, 1.70]** | **+0.04 [-0.00, +0.10]** |
+| w0.25 | 0.174 [0.142, 0.206] | -0.085 [-0.109, -0.061] | 43.5 | 1.26 [0.90, 1.66] | -0.01 [-0.09, +0.08] |
+| w0.5 | 0.155 [0.124, 0.185] | -0.104 [-0.131, -0.078] | 58.4 | 1.24 [0.89, 1.62] | -0.02 [-0.14, +0.09] |
+| w1 | 0.055 [0.036, 0.074] | -0.204 [-0.241, -0.172] | 66.0 | 0.62 [0.34, 0.94] | -0.64 [-0.88, -0.41] |
+
+Business target (193 returning users):
+
+| Setting | Recall [95% CI] | Paired vs champion | Shown | Realized [95% CI] | Paired realized vs champion |
+|---|---|---|---|---|---|
+| champion, no filter (sanity) | 0.313 [0.248, 0.384] | 0.000 [0.000, 0.000] | 22.2 | 0.98 [0.54, 1.51] | 0.000 |
+| filter only (w0) | 0.200 [0.145, 0.261] | -0.113 [-0.162, -0.071] | 22.0 | 0.98 [0.54, 1.51] | **0.000 exactly** |
+| **w0.1 (chosen)** | **0.203 [0.148, 0.263]** | **-0.111 [-0.159, -0.069]** | 27.8 | **1.02 [0.57, 1.55]** | **+0.04 [0.00, +0.13]** |
+| w0.25 | 0.182 [0.129, 0.245] | -0.131 [-0.181, -0.087] | 42.5 | 1.01 [0.56, 1.54] | +0.03 [-0.02, +0.13] |
+| w0.5 | 0.164 [0.115, 0.220] | -0.150 [-0.204, -0.102] | 57.0 | 1.00 [0.55, 1.52] | +0.02 [-0.11, +0.17] |
+| w1 | 0.046 [0.019, 0.074] | -0.268 [-0.333, -0.210] | 64.3 | 0.28 [0.05, 0.63] | -0.70 [-1.12, -0.31] |
+
+All users, recall: champion 0.046 primary / 0.069 business; w0.1 0.035 / 0.045. 35.7% of the champion's slots are above the user's line; 0% after the filter. Mean P(default) in the lists: 0.150 without the filter, 0.11 with it. List length 9.996 for every filtered setting (the pool of 50 is enough). Chart: `docs/step8_sensitivity.png`. MLflow: runs per setting and target, `role=rerank`, `simulated=true`, chart attached.
 
 ### What it means
 
-- **35.7% of the champion's slots are items the user cannot finance.** The filter removes them at -0.071 recall on returning users; part of that "lost" recall is carts the user could not have paid for through BNPL. The size of the cost is set by the stub (tier 1, 40% of users, has a line of 50 below the median price of 62), not discovered in the data.
-- **The filter alone does not make money** (22.7 -> 22.4): for tier-1 users, the affordable items that move up often lose money, because P(default) 0.12-0.24 is close to or above the ~0.18 commission.
-- **Free zone, then a knee.** w0.1: +26% profit with no recall cost vs the filter alone. Past w0.5, returns collapse: w1 gives up 0.10 recall for +13% more profit.
-- **Weight 0.25 chosen** for step 9: +94% simulated profit for -0.014 recall vs the filter alone. A business-flavoured trade-off picked after seeing the val curve; say so in the write-up.
-- Interview talking point: in BNPL the credit line shrinks the catalog a user can buy; the recommender should spend its slots on items the user can finance and the business can afford to finance. The `RiskModel` interface is where the credit team's real model plugs in.
+- **Shown profit was a misleading proxy.** It triples from w0 to w1 while realized profit halves; following it would have picked w1, the worst setting. Expected profit = P(buy) x profit, so relevance is half of profit (Goodhart's law: optimizing a proxy can pick the opposite of the goal).
+- **35.7% of the champion's slots are items the user cannot finance.** The filter removes them at -0.071 recall (primary) and -0.113 (business) on returning users, and on purchases it loses **exactly zero realized profit**: every purchase it drops was above the user's line, so under the stub it could not have been a BNPL sale. The size of the recall cost is set by the stub (tier 1, 40% of users, has a line of 50 below the median price of 62).
+- **w0 to w0.5 are tied on realized profit** (CIs about ±0.37; hits are sparse); only w1 is clearly worse. w0.1 has the best point estimate on both targets and keeps the filter-only recall, so it dominates w0.25 (lower recall, no more profit).
+- **Weight 0.1 chosen** for step 9 by the rule "highest realized profit, ties broken by recall". History, for the write-up: 0.25 was first chosen on shown profit, then replaced on val once realized profit was measured. Changing on val is legitimate; changing after seeing test would not be.
+- Interview talking point: in BNPL the credit line shrinks the catalog a user can buy; the recommender should spend its slots on items the user can finance and the business can afford to finance, and measure profit on real outcomes, not on what is shown. The `RiskModel` interface is where the credit team's real model plugs in.
 
-### Tests
+### Tests (`uv run pytest -v`: 74 passed; `uv run ruff check src tests`: all checks passed)
 
 - `test_catalog.py` (3): latest snapshot before the cutoff wins; a snapshot exactly at the cutoff is excluded; one row per item.
 - `test_risk.py` (5): tier independent of order; tier shares 40/30/20/10 within 1 point; P(default) formula and cap; unknown item gets the median price and commission; commission range and one price per category.
@@ -602,5 +617,5 @@ Profit per list = profit of the shown items, position-weighted like NDCG; an ite
 
 ### Open items for step 9
 
-- Final test evaluation, scored once: refit the champion and `recently_viewed+popularity_last_3_days+credit_w0.25` on `test.history` (train + val), score the test window, both targets, all segments, with CIs; the credit model paired against the champion. Categories point in time at the test cutoff.
-- No tuning or model changes after looking at test. Log the two runs to MLflow with `fold=test`.
+- Final test evaluation, scored once: refit the champion and `recently_viewed+popularity_last_3_days+credit_w0.1` on `test.history` (train + val), score the test window, both targets, all segments, with CIs: recall and NDCG, the credit model paired against the champion, and realized profit (SIMULATED, labelled). Categories point in time at the test cutoff.
+- No tuning or model changes after looking at test. Log the runs to MLflow with `fold=test`.
