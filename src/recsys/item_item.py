@@ -41,6 +41,9 @@ class ItemItem:
 
     name = "item_item"
 
+    def params(self) -> dict[str, object]:
+        return {}  # no settings: plain cosine, every event counted once
+
     def fit(self, history: pl.DataFrame) -> Self:
         pairs = history.select("user_id", "item_id").unique()
         user_ids = pairs["user_id"].unique().sort().to_numpy()

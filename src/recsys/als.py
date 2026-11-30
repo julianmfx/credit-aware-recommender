@@ -57,6 +57,16 @@ class ALS:
         self.factors = factors
         self.name = f"als_cart_{addtocart_weight}"
 
+    def params(self) -> dict[str, object]:
+        settings = {
+            "addtocart_weight": self.addtocart_weight,
+            "factors": self.factors,
+            "regularization": REGULARIZATION,
+            "iterations": ITERATIONS,
+            "seed": SEED,
+        }
+        return {f"{self.name}.{key}": value for key, value in settings.items()}
+
     def fit(self, history: pl.DataFrame) -> Self:
         weight = (
             pl.when(pl.col("event") == "addtocart")

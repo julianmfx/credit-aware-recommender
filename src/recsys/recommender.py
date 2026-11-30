@@ -1,4 +1,4 @@
-"""The interface every recommender implements (steps 4-6).
+"""The interface every recommender implements (steps 4-7).
 
 ``fit`` sees only a fold's history; ``recommend`` returns one ranked list per
 user. One shape for all models lets ``metrics.evaluate`` and the leakage test
@@ -28,6 +28,14 @@ class Recommender(Protocol):
         """
         ...
 
+    def params(self) -> dict[str, object]:
+        """Settings to log in MLflow, keyed ``<name>.<argument>``.
+
+        Example: ``{"popularity_last_3_days.lookback_days": 3}``. A model with
+        no settings returns ``{}``.
+        """
+        ...
+
 
 class WithFallback:
     """Fill each user's list from ``primary``, then top it up from ``fallback``.
@@ -46,6 +54,10 @@ class WithFallback:
         self.primary.fit(history)
         self.fallback.fit(history)
         return self
+
+    def params(self) -> dict[str, object]:
+        # Keys already carry each part's name, so the two dicts never collide.
+        return self.primary.params() | self.fallback.params()
 
     def recommend(self, user_ids: Sequence[int], k: int) -> pl.DataFrame:
         user_ids = list(user_ids)

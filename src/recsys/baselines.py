@@ -24,7 +24,7 @@ from recsys.metrics import (
     paired_bootstrap,
     summarize,
 )
-from recsys.recommender import WithFallback
+from recsys.recommender import Recommender, WithFallback
 from recsys.split import TARGETS, drop_bots, folds, ground_truth, heavy_buyers
 
 
@@ -47,6 +47,9 @@ class Popularity:
             if lookback_days is None
             else f"popularity_last_{lookback_days}_days"
         )
+
+    def params(self) -> dict[str, object]:
+        return {f"{self.name}.lookback_days": self.lookback_days}
 
     def fit(self, history: pl.DataFrame) -> Self:
         if self.lookback_days is not None:
@@ -78,6 +81,9 @@ class RecentlyViewed:
 
     name = "recently_viewed"
 
+    def params(self) -> dict[str, object]:
+        return {}  # no settings
+
     def fit(self, history: pl.DataFrame) -> Self:
         self.lists = (
             history.group_by("user_id", "item_id")
@@ -95,6 +101,33 @@ class RecentlyViewed:
         return requested.join(self.lists, on="user_id", how="inner").select(
             "user_id", pl.col("items").list.head(k)
         )
+
+
+def baselines() -> list[Recommender]:
+    """Step-4 baselines: shown in tables for context."""
+    return [Popularity(lookback_days=3), Popularity(), RecentlyViewed()]
+
+
+def bar() -> Recommender:
+    """The bar from step 4 (the step-7 champion); every new model is paired against it."""
+    return WithFallback(RecentlyViewed(), Popularity(lookback_days=3))
+
+
+def challengers() -> list[Recommender]:
+    """Steps 5 and 6, each in two shapes."""
+    return [
+        # Step 5 as decided: neighbours first, popularity fills the rest.
+        WithFallback(ItemItem(), Popularity(lookback_days=3)),
+        # Recently viewed first, neighbours fill its empty slots, then popularity.
+        WithFallback(
+            WithFallback(RecentlyViewed(), ItemItem()), Popularity(lookback_days=3)
+        ),
+        # Step 6, add-to-cart weight 30 (tuned in recsys.als): same two shapes.
+        WithFallback(ALS(), Popularity(lookback_days=3)),
+        WithFallback(
+            WithFallback(RecentlyViewed(), ALS()), Popularity(lookback_days=3)
+        ),
+    ]
 
 
 def _table(scored: dict[str, pl.DataFrame]) -> pl.DataFrame:
@@ -148,24 +181,9 @@ def main() -> None:
     events = drop_bots(pl.read_parquet(EVENTS_PARQUET))
     val, _ = folds(events)  # the test fold is never used while developing
 
-    # Step-4 baselines: shown in the table for context, not paired.
-    baselines = [Popularity(lookback_days=3), Popularity(), RecentlyViewed()]
-    # The bar from step 4; every new model is paired against it.
-    bar = WithFallback(RecentlyViewed(), Popularity(lookback_days=3))
-    challengers = [
-        # Step 5 as decided: neighbours first, popularity fills the rest.
-        WithFallback(ItemItem(), Popularity(lookback_days=3)),
-        # Recently viewed first, neighbours fill its empty slots, then popularity.
-        WithFallback(
-            WithFallback(RecentlyViewed(), ItemItem()), Popularity(lookback_days=3)
-        ),
-        # Step 6, add-to-cart weight 30 (tuned in recsys.als): same two shapes.
-        WithFallback(ALS(), Popularity(lookback_days=3)),
-        WithFallback(
-            WithFallback(RecentlyViewed(), ALS()), Popularity(lookback_days=3)
-        ),
-    ]
-    models = [*baselines, bar, *challengers]
+    # Baselines are shown for context, not paired; challengers are paired with the bar.
+    the_bar, new_models = bar(), challengers()
+    models = [*baselines(), the_bar, *new_models]
 
     # Robustness check: flagged on history only, so every flagged user is returning.
     flagged = heavy_buyers(val.history)
@@ -185,10 +203,10 @@ def main() -> None:
         print(f"\n{target} target: recall@{K} and ndcg@{K}, 95% CIs")
         print(_table(scored))
 
-        print(f"Paired difference, model - {bar.name}")
-        for challenger in challengers:
+        print(f"Paired difference, model - {the_bar.name}")
+        for challenger in new_models:
             for segment in ("all", "returning"):
-                a, b = scored[challenger.name], scored[bar.name]
+                a, b = scored[challenger.name], scored[the_bar.name]
                 if segment != "all":
                     a = a.filter(pl.col("segment") == segment)
                     b = b.filter(pl.col("segment") == segment)
