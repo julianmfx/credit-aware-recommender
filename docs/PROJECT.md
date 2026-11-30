@@ -42,7 +42,9 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 - Repo uses a bare repo + worktrees layout: `recommender-system-container/.bare` and the `main/` worktree. All commands run from `main/`.
 - Python 3.14, managed with `uv`. Package name `recsys`, source in `src/recsys/`.
 - Data lives in `main/data/` (git-ignored). Other worktrees symlink to it: `ln -s ../main/data data`. `RECSYS_DATA_DIR` overrides the location (CI will point it at a fixture).
-- `.env` (git-ignored) holds `KAGGLE_API_TOKEN`.
+- `.env` (git-ignored) holds `KAGGLE_API_TOKEN`. Only `download.py` loads it; `uv run` and pytest do not.
+- `README.md` is a placeholder until step 11; `pyproject.toml` declares it, so the package build fails without it.
+- CPU: 8 cores x 2 hardware threads = 16 logical CPUs. `ALS.fit` limits OpenBLAS to 1 thread with `threadpoolctl` (implicit already uses all cores; 16 x 16 threads would oversubscribe). The model is created inside the limit because implicit checks the thread count in its constructor.
 
 ## How we work
 
@@ -67,7 +69,8 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/recommender.py` | `Recommender` protocol: `name`, `fit(history)`, `recommend(user_ids, k)` -> `user_id`, `items`; `WithFallback(primary, fallback)` fills short lists from a second model | imported only |
 | `src/recsys/baselines.py` | `Popularity(lookback_days)` (distinct users per item), `RecentlyViewed`; `main()` scores the baselines and every later model on the val fold, pairs each new model against the bar, and runs the heavy-buyer check | `uv run python -m recsys.baselines` |
 | `src/recsys/item_item.py` | `ItemItem`: summed cosine over the user's history items, self-similarity removed; sparse, scored per chunk of users without building the item x item matrix | imported only |
-| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py` | `uv run pytest -v` |
+| `src/recsys/als.py` | `ALS(addtocart_weight)`: implicit ALS (`implicit`, CPU), confidence = 1 + summed event weights per pair, seen items allowed; `main()` tunes the add-to-cart weight on the val fold | `uv run python -m recsys.als` |
+| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
 
@@ -90,8 +93,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 3 | `split.py`, `metrics.py`, bootstrap, leakage test, CI fixture | Done |
 | 4 | Baselines on both targets | Done |
 | 5 | Item-item cosine | Done |
-| 6 | ALS with per-event weights | **Next** |
-| 7 | MLflow tracking and `champion` gate (CI must exclude zero) | |
+| 6 | ALS with per-event weights | Done |
+| 7 | MLflow tracking and `champion` gate (CI must exclude zero) | **Next** |
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | |
 | 9 | FastAPI and latency (p50/p95/p99) | |
 | 10 | CI: ruff and pytest on the fixture | |
@@ -414,3 +417,78 @@ Checks that held: step-4 rows unchanged; both new models score exactly 0.016 on 
 - Keep already-seen items allowed (step-2 decision): turn off the library's default filter of already-liked items.
 - Score it both ways, as in step 5: `WithFallback(ALS, Popularity(lookback_days=3))`, and as the fill after recently viewed. Step 5 shows the fill is where a personalized model can realistically win.
 - Add both to `MODELS` and to `main()`; paired against the bar; re-run the heavy-buyer check.
+
+## Step 6 results
+
+Produced by `uv run python -m recsys.als` (tuning) and `uv run python -m recsys.baselines` (comparison). **Val fold only**; the test fold was not touched. Recall@10 and NDCG@10, 95% CIs from 1,000 bootstrap resamples of users.
+
+### Model
+
+`ALS` (`src/recsys/als.py`), `implicit.cpu.als.AlternatingLeastSquares`:
+
+- Event weights: view 1 · add-to-cart **tuned** · transaction 30, summed per (user, item) pair. Two views and a cart -> 1 + 1 + 30 = 32.
+- Stored value = confidence = **1 + sum** (Hu, Koren & Volinsky 2008). implicit reads a stored value as the confidence of a 1 and gives empty cells confidence 1, so a single view (2) is stronger than nothing.
+- Fixed: 64 factors, regularization 0.01, 15 iterations, `random_state=42`, `alpha=1` (confidence already in the matrix). The CPU class by name so a GPU cannot change results.
+- `filter_already_liked_items=False`: seen items allowed (step-2 decision; the library removes them by default). Users not in history are left out.
+- Scores every item, so a known user always gets k items: with a popularity wrapper, popularity only reaches new users.
+- Reproducible: the same seed gave 0.143 in both the tuning run and the comparison run.
+
+### a. Add-to-cart weight (primary target, `WithFallback(ALS(w), Popularity(lookback_days=3))`)
+
+| Cart weight | Returning recall (485) | Returning NDCG | Paired vs 30, recall | Paired vs 30, NDCG |
+|---|---|---|---|---|
+| 5 | 0.128 [0.100, 0.156] | 0.097 | -0.015 [-0.029, -0.001] | -0.015 [-0.026, -0.006] |
+| 15 | 0.133 [0.105, 0.162] | 0.102 | -0.009 [-0.021, +0.001] | -0.011 [-0.018, -0.004] |
+| **30** | **0.143 [0.115, 0.172]** | **0.113** | — | — |
+
+- Monotonic: the more a cart counts relative to a view, the better (fits step 2: a cart predicts a purchase ~34x better than a view). **30 kept.**
+- Weight 5's upper bound (-0.001) is within 0.001 of zero; not rerun with 10,000 resamples because no weight beat 30 either way.
+- The best value is at the edge of the grid, so the optimum may be higher (e.g. 60). Not tried: a few points for ALS alone cannot close the gap to the bar, and each extra value tried on val flatters the val result.
+
+### b. Comparison against the bar, primary target, recall@10
+
+| Model | All (3,894) | Returning (485) | New (3,409) |
+|---|---|---|---|
+| **bar: recently_viewed+popularity_last_3_days** | **0.046 [0.040, 0.052]** | **0.259 [0.221, 0.295]** | **0.016** |
+| als_cart_30+popularity_last_3_days | 0.031 [0.026, 0.037] | 0.143 [0.115, 0.172] | 0.016 |
+| recently_viewed+als_cart_30+popularity_last_3_days | 0.045 [0.039, 0.052] | 0.255 [0.216, 0.291] | 0.016 |
+
+Paired difference against the bar:
+
+| Model | Segment | Recall | NDCG |
+|---|---|---|---|
+| als+popularity | all | -0.014 [-0.018, -0.011] | -0.013 [-0.016, -0.009] |
+| als+popularity | returning | **-0.116 [-0.146, -0.086]** | -0.102 [-0.128, -0.075] |
+| recently_viewed+als+popularity | all | -0.001 [-0.002, +0.001] | -0.000 [-0.001, +0.000] |
+| recently_viewed+als+popularity | returning | **-0.004 [-0.015, +0.006]** | -0.002 [-0.006, +0.003] |
+
+Business target (1,131 users: 193 returning), recall on returning users: als+popularity 0.192, vs the bar -0.122 [-0.169, -0.074]; recently_viewed+als+popularity **0.316**, vs the bar **+0.003 [-0.008, +0.016]** (tie).
+
+### c. Item-item vs ALS, same two shapes (primary, returning)
+
+| Shape | Item-item | ALS |
+|---|---|---|
+| Alone with popularity fill | 0.082 | **0.143** |
+| As the fill after recently viewed, paired vs the bar | -0.009 [-0.019, +0.001] | **-0.004 [-0.015, +0.006]** |
+
+### d. Heavy-buyer check
+
+Same 90 flagged users, 9 graded per target. ALS recall on returning users: primary 0.143 -> 0.145, business 0.192 -> 0.201; the chain: primary 0.255 -> 0.259, business 0.316 -> 0.331. All inside the CI: **robust**. Unlike item-item (0.000), ALS gets a few hits on the 9 heavy buyers (0.022 primary): minor.
+
+### What it means
+
+- **ALS is the better personalized model** (beats item-item in both shapes) **but cannot replace recently viewed**: 0.143 vs 0.245. It learns broad taste ("likes this kind of item"), not "the exact item viewed yesterday", and has no notion of recency.
+- **The fill slots leave almost nothing to win.** What each fill adds on top of recently viewed (0.245) on returning users: popularity +0.014, ALS +0.010, item-item +0.005. The fill only matters for returning users with fewer than 10 history items; with 485 users the paired CI is about ±0.01 wide, so the test cannot separate fills this close. A sample-size limit, not proof the models are equal.
+- **The bar stays at 0.259.** Under the step-7 champion gate neither ALS model is promoted: no paired CI excludes zero.
+- Interview talking point: in sparse, session-driven data, collaborative filtering does not beat "re-show what they viewed + what is trending". ALS earns its place by finding items the user has not seen (an evaluation that excludes seen items would favour it), or as features for a ranker (the LightGBM ranker left out of scope).
+
+### Tests (`uv run pytest -v`: 55 passed)
+
+- `test_als.py` (4): interface; event weights summed per pair (1 + 1 + 1 + 30 = 33, a single view 2, cart weight 5 -> 8); a user with only A ranks B (shared by similar users) above C and D (other group); unknown users are left out.
+- `test_leakage.py`: `MODELS` adds `als_cart_30+popularity_last_3_days` and `recently_viewed+als_cart_30+popularity_last_3_days`; both pass the canary check.
+
+### Open items for step 7
+
+- MLflow tracking: one run per model and target on the val fold; log parameters (e.g. cart weight, factors, lookback days), recall and NDCG with CIs per segment, and the paired difference against the champion.
+- `champion` gate: a challenger is promoted only if its paired recall CI against the current champion on returning users, primary target, excludes zero (lower bound > 0). Current champion: `recently_viewed+popularity_last_3_days`; with the step-5 and step-6 numbers, nobody is promoted.
+- ALS is reproducible with a fixed seed (0.143 in two separate runs), so logged runs can be compared.
