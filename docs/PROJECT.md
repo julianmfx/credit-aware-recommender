@@ -29,6 +29,7 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | Position bias / IPS | Documented as not possible | RetailRocket has no impression logs |
 | Kubernetes, LightGBM ranker | Out of scope for the day; interview talking points | Time |
 | MLflow store (step 7) | Local SQLite file `mlruns/mlflow.db`; no tracking server, no Docker, no model registry, no Airflow | One person, one laptop, fixed dataset. Production would use a shared server (Postgres + S3), a registry alias `champion`, and a scheduler; switching is one line (`TRACKING_URI`). Interview talking points |
+| Final test evaluation (decided before step 8) | Step 9, after every val choice is frozen. Only two models, declared now: the champion `recently_viewed+popularity_last_3_days`, and the champion + the credit re-rank weight chosen on val in step 8. Refit on `test.history`, score the test window once, no changes afterwards. The tied ALS fill is **not** scored on test | Scoring several models on test and keeping the best is tuning on test; with a ±0.01 paired CI, the winner would be noise |
 | Champion gate (step 7) | `tracking.promoted`: promote only if the paired recall@10 CI (challenger - champion), returning users, primary target, has lower bound > 0 (touching zero fails) | A rule in code, so no model is argued in; the CI must show a real gain, not a tie |
 | Bots (step 2) | Drop users with >= 100 events in one local day **and** no purchases (40 users) | Crawler behaviour; costs 0 purchases |
 | Heavy buyers (step 2) | Keep users with >= 100 events in one day who buy (96 users) in training and evaluation; only a robustness check without them | Their purchases are real demand (24% of all transactions) |
@@ -49,7 +50,7 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 - Python 3.14, managed with `uv`. Package name `recsys`, source in `src/recsys/`.
 - Data lives in `main/data/` (git-ignored). Other worktrees symlink to it: `ln -s ../main/data data`. `RECSYS_DATA_DIR` overrides the location (CI will point it at a fixture).
 - `.env` (git-ignored) holds `KAGGLE_API_TOKEN`. Only `download.py` loads it; `uv run` and pytest do not.
-- `README.md` is a placeholder until step 11; `pyproject.toml` declares it, so the package build fails without it.
+- `README.md` is a placeholder until step 12; `pyproject.toml` declares it, so the package build fails without it.
 - CPU: 8 cores x 2 hardware threads = 16 logical CPUs. `ALS.fit` limits OpenBLAS to 1 thread with `threadpoolctl` (implicit already uses all cores; 16 x 16 threads would oversubscribe). The model is created inside the limit because implicit checks the thread count in its constructor.
 
 ## How we work
@@ -104,9 +105,10 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 6 | ALS with per-event weights | Done |
 | 7 | MLflow tracking and `champion` gate (CI must exclude zero) | Done |
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | **Next** |
-| 9 | FastAPI and latency (p50/p95/p99) | |
-| 10 | CI: ruff and pytest on the fixture | |
-| 11 | README (45 min) | |
+| 9 | Final test evaluation: champion and champion + chosen credit re-rank, refit on train + val, scored once | |
+| 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | |
+| 11 | CI: ruff and pytest on the fixture | |
+| 12 | README (45 min) | |
 | — | FAISS benchmark (exact vs. HNSW vs. IVF) | Only if time is left |
 
 ## Step 1 results
