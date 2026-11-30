@@ -313,7 +313,7 @@ def _chart(panels: dict[str, list[dict[str, object]]], path: Path) -> None:
             color=red,
             linewidth=1.5,
             linestyle="--",
-            label="realized profit = 1",
+            label="cost per user: $1 (infra, ops, marketing)",
             zorder=1,  # under the points and whiskers
         )
         axes.set_title(f"{target} target", color=text, fontsize=10, loc="left")
