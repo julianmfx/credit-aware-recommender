@@ -260,6 +260,7 @@ def _chart(panels: dict[str, list[dict[str, object]]], path: Path) -> None:
     import matplotlib.pyplot as plt
 
     text, muted, grid, blue = "#191919", "#666666", "#e5e5e5", "#257de0"
+    red = "#ec4647"
     figure, axes_row = plt.subplots(1, len(panels), figsize=(12, 4.8), dpi=150)
     for axes, (target, rows) in zip(axes_row, panels.items(), strict=True):
         sweep = [row for row in rows if row["use_filter"]]
@@ -307,6 +308,14 @@ def _chart(panels: dict[str, list[dict[str, object]]], path: Path) -> None:
                 label="champion, no filter",
                 zorder=3,
             )
+        axes.axhline(
+            1.0,
+            color=red,
+            linewidth=1.5,
+            linestyle="--",
+            label="realized profit = 1",
+            zorder=1,  # under the points and whiskers
+        )
         axes.set_title(f"{target} target", color=text, fontsize=10, loc="left")
         axes.set_xlabel("Recall@10, returning users (real outcomes)", color=text)
         axes.set_ylabel("Realized profit per user, returning (SIMULATED)", color=text)
