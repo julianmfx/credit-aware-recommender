@@ -16,13 +16,20 @@ Recall is still graded on real carts and purchases, but which items survive
 depends on the stub, so every number here is "under the stub" and stays out of
 the main results table.
 
+Profit is measured two ways. ``shown`` assumes the user buys whatever is shown,
+so it rewards high-margin items nobody wants. ``realized`` counts only the
+recommended items the user really carted or bought (real outcome, simulated
+price): expected profit = P(buy) x profit, so relevance is half of profit.
+Realized profit is the decision metric; the business target (purchases) is
+where profit really happens.
+
 Example (credit line 150; base order A, B, C):
     B costs 300 > 150 -> dropped.
     A: relevance 1.0, value 0.48;  C (rank 2): relevance 0.5, value 1.0.
     weight 0   -> A 1.00, C 0.50 -> A first.
     weight 0.5 -> A 0.74, C 0.75 -> C first.
 
-Run: uv run python -m recsys.rerank   (val fold, primary target; never the test fold)
+Run: uv run python -m recsys.rerank   (val fold, both targets; never the test fold)
 """
 
 from collections.abc import Sequence
@@ -36,10 +43,10 @@ from recsys.baselines import bar
 from recsys.catalog import CATEGORIES_PARQUET, categories_at
 from recsys.config import ROOT_DIR
 from recsys.data import EVENTS_PARQUET
-from recsys.metrics import K, evaluate
+from recsys.metrics import K, bootstrap_ci, evaluate, paired_bootstrap
 from recsys.recommender import Recommender
 from recsys.risk import SEED, Pricing, RiskModel, StubRisk
-from recsys.split import drop_bots, folds, ground_truth
+from recsys.split import TARGETS, drop_bots, folds, ground_truth
 from recsys.tracking import (
     EXPERIMENT,
     MLRUNS_DIR,
@@ -51,6 +58,16 @@ from recsys.tracking import (
 POOL = 50  # base candidates per user; tier 1 keeps ~40% of them, still > K
 WEIGHTS = (0.0, 0.1, 0.25, 0.5, 1.0)
 CHART = ROOT_DIR / "docs" / "step8_sensitivity.png"
+# Label placement (offset in points, horizontal alignment): w0, w0.1 and
+# w0.25 sit close together, so labels go to different sides; centred labels
+# stay over their own point instead of drifting toward a neighbour.
+LABEL_OFFSETS = {
+    0.0: (8, -14, "left"),
+    0.1: (8, 8, "left"),
+    0.25: (0, 10, "center"),
+    0.5: (0, -18, "center"),
+    1.0: (8, 6, "left"),
+}
 
 SNAPSHOT_SCHEMA = {
     "item_id": pl.Int64,
@@ -161,17 +178,25 @@ class CreditRerank:
         return _lists(self.slots(user_ids, k), user_ids)
 
 
-def _simulated(slots: pl.DataFrame, user_ids: Sequence[int]) -> dict[str, float]:
-    """SIMULATED list quality, averaged over every graded user.
 
-    profit_per_list: profit of the shown items, weighted by position like NDCG
-    (a lower slot is less likely to be bought); an item above the user's line
-    cannot be financed, so it earns 0. Users with no list count as 0.
+
+def _earned() -> pl.Expr:
+    """Profit of a slot; an item above the user's line cannot be financed: 0."""
+    return (
+        pl.when(pl.col("price") <= pl.col("line")).then(pl.col("profit")).otherwise(0.0)
+    )
+
+
+def _shown(slots: pl.DataFrame, user_ids: Sequence[int]) -> dict[str, float]:
+    """SIMULATED quality of the shown lists, averaged over every graded user.
+
+    shown_profit assumes the user buys what is shown (position-weighted like
+    NDCG). It ignores whether the user wants the item, so it overstates
+    profit-heavy lists; ``_realized`` is the decision metric.
     """
     discount = 1 / (pl.col("position") + 2).log(2)
-    earned = pl.when(pl.col("price") <= pl.col("line")).then(pl.col("profit"))
     per_user = slots.group_by("user_id").agg(
-        (earned.fill_null(0.0) * discount).sum().alias("profit"),
+        (_earned() * discount).sum().alias("profit"),
         pl.len().alias("length"),
     )
     everyone = (
@@ -180,162 +205,239 @@ def _simulated(slots: pl.DataFrame, user_ids: Sequence[int]) -> dict[str, float]
         .fill_null(0)
     )
     return {
-        "sim_profit_per_list": float(everyone["profit"].mean()),
+        "sim_shown_profit": float(everyone["profit"].mean()),
         "sim_list_length": float(everyone["length"].mean()),
         "sim_p_default": float(slots["p_default"].mean()),
         "sim_above_line_share": float((slots["price"] > slots["line"]).mean()),
     }
 
 
-def _chart(rows: list[dict[str, object]], path: Path) -> None:
-    """Recall (real) vs profit (SIMULATED), one point per setting."""
+def _realized(slots: pl.DataFrame, truth: pl.DataFrame) -> pl.DataFrame:
+    """Per user: profit of the recommended items the user REALLY carted or bought.
+
+    Whether a sale happened is real (the fold's window); its price, commission
+    and risk are SIMULATED. Not position-weighted: a hit happened wherever it
+    sat. One row per truth user (``user_id, segment, realized_profit``), 0 for
+    users with no hit, sorted by user_id like ``evaluate``.
+    """
+    relevant = truth.select("user_id", pl.col("relevant").alias("item_id")).explode(
+        "item_id"
+    )
+    hits = slots.join(relevant, on=["user_id", "item_id"], how="semi")
+    per_user = hits.group_by("user_id").agg(_earned().sum().alias("realized_profit"))
+    return (
+        truth.select("user_id", "segment")
+        .join(per_user, on="user_id", how="left")
+        .with_columns(pl.col("realized_profit").fill_null(0.0))
+        .sort("user_id")
+    )
+
+
+def _realized_metrics(
+    per_user: pl.DataFrame, reference: pl.DataFrame
+) -> dict[str, float]:
+    """Mean realized profit with 95% CI, and paired vs the champion, per segment."""
+    logged = {}
+    for segment in ("all", "returning"):
+        mine, theirs = per_user, reference
+        if segment != "all":
+            mine = mine.filter(pl.col("segment") == segment)
+            theirs = theirs.filter(pl.col("segment") == segment)
+        name = f"sim_realized_profit_{segment}"
+        mean, lo, hi = bootstrap_ci(mine["realized_profit"].to_numpy())
+        logged |= {name: mean, f"{name}_lo": lo, f"{name}_hi": hi}
+        mean, lo, hi = paired_bootstrap(mine, theirs, "realized_profit")
+        paired = f"sim_paired_realized_profit_{segment}"
+        logged |= {paired: mean, f"{paired}_lo": lo, f"{paired}_hi": hi}
+    return logged
+
+
+def _chart(panels: dict[str, list[dict[str, object]]], path: Path) -> None:
+    """Recall (real) vs realized profit (SIMULATED), one panel per target."""
     import matplotlib
 
     matplotlib.use("Agg")  # file output only, no window
     import matplotlib.pyplot as plt
 
     text, muted, grid, blue = "#191919", "#666666", "#e5e5e5", "#257de0"
-    sweep = [row for row in rows if row["use_filter"]]
-    reference = [row for row in rows if not row["use_filter"]]
-
-    figure, axes = plt.subplots(figsize=(7.5, 4.8), dpi=150)
-    axes.plot(
-        [row["recall"] for row in sweep],
-        [row["profit"] for row in sweep],
-        color=blue,
-        linewidth=2,
-        marker="o",
-        markersize=8,
-        markeredgecolor="white",
-        markeredgewidth=2,
-        label="credit filter + profit weight",
-        zorder=3,
-    )
-    for row in sweep:
-        axes.annotate(
-            f"w={row['weight']:g}",
-            (row["recall"], row["profit"]),
-            textcoords="offset points",
-            xytext=(8, 6),
-            color=text,
-            fontsize=9,
-        )
-    for row in reference:
-        axes.scatter(
-            row["recall"],
-            row["profit"],
-            s=70,
-            facecolors="white",
-            edgecolors=muted,
-            linewidths=2,
-            label="champion, no filter (w=0)",
+    figure, axes_row = plt.subplots(1, len(panels), figsize=(12, 4.8), dpi=150)
+    for axes, (target, rows) in zip(axes_row, panels.items(), strict=True):
+        sweep = [row for row in rows if row["use_filter"]]
+        reference = [row for row in rows if not row["use_filter"]]
+        for row in sweep:  # CI whiskers first, under the line
+            axes.plot(
+                [row["recall"]] * 2,
+                [row["profit_lo"], row["profit_hi"]],
+                color=blue,
+                alpha=0.35,
+                linewidth=2,
+                zorder=2,
+            )
+        axes.plot(
+            [row["recall"] for row in sweep],
+            [row["profit"] for row in sweep],
+            color=blue,
+            linewidth=2,
+            marker="o",
+            markersize=8,
+            markeredgecolor="white",
+            markeredgewidth=2,
+            label="credit filter + profit weight (95% CI)",
             zorder=3,
         )
-        axes.annotate(
-            "champion",
-            (row["recall"], row["profit"]),
-            textcoords="offset points",
-            xytext=(8, -12),
-            color=muted,
-            fontsize=9,
-        )
-
-    axes.set_xlabel("Recall@10, returning users (real outcomes)", color=text)
-    axes.set_ylabel("Profit per list, position-weighted (SIMULATED)", color=text)
-    axes.set_title(
-        "Credit re-rank on the champion, val fold, primary target\n"
-        "Profit comes from a SIMULATED credit stub, not client data",
+        for row in sweep:
+            dx, dy, align = LABEL_OFFSETS.get(row["weight"], (8, 6, "left"))
+            axes.annotate(
+                f"w={row['weight']:g}",
+                (row["recall"], row["profit"]),
+                textcoords="offset points",
+                xytext=(dx, dy),
+                ha=align,
+                color=text,
+                fontsize=9,
+            )
+        for row in reference:
+            axes.scatter(
+                row["recall"],
+                row["profit"],
+                s=70,
+                facecolors="white",
+                edgecolors=muted,
+                linewidths=2,
+                label="champion, no filter",
+                zorder=3,
+            )
+        axes.set_title(f"{target} target", color=text, fontsize=10, loc="left")
+        axes.set_xlabel("Recall@10, returning users (real outcomes)", color=text)
+        axes.set_ylabel("Realized profit per user, returning (SIMULATED)", color=text)
+        axes.grid(color=grid, linewidth=1)
+        axes.set_axisbelow(True)
+        for side in ("top", "right"):
+            axes.spines[side].set_visible(False)
+        for side in ("left", "bottom"):
+            axes.spines[side].set_color(grid)
+        axes.tick_params(colors=muted)
+        axes.legend(frameon=False, labelcolor=text, fontsize=8, loc="best")
+    figure.suptitle(
+        "Credit re-rank on the champion, val fold: profit of real hits"
+        " (prices, lines and risk are SIMULATED, not client data)",
         color=text,
         fontsize=11,
-        loc="left",
+        x=0.01,
+        ha="left",
     )
-    axes.grid(color=grid, linewidth=1)
-    axes.set_axisbelow(True)
-    for side in ("top", "right"):
-        axes.spines[side].set_visible(False)
-    for side in ("left", "bottom"):
-        axes.spines[side].set_color(grid)
-    axes.tick_params(colors=muted)
-    axes.legend(frameon=False, labelcolor=text, fontsize=9, loc="best")
     figure.tight_layout()
     figure.savefig(path)
     plt.close(figure)
 
 
+def _short(name: str, champion: str) -> str:
+    return name.removeprefix(f"{champion}+")
+
+
 def main() -> None:
     pl.Config(tbl_rows=-1, tbl_cols=-1, float_precision=3, fmt_str_lengths=70)
-    print("Recall is graded on real events; prices, lines and risk are SIMULATED.\n")
+    print("Recall and hits are real events; prices, lines and risk are SIMULATED.")
 
     events = drop_bots(pl.read_parquet(EVENTS_PARQUET))
     val, _ = folds(events)  # the test fold is never used while developing
     snapshots = pl.read_parquet(CATEGORIES_PARQUET)
-    truth = ground_truth(val, "primary")
-    users = truth["user_id"].to_list()
 
     champion = bar().fit(val.history)
-    champion_scored = evaluate(champion.recommend(users, K), truth)
-
+    # The no-filter setting equals the champion exactly (checked by the paired
+    # 0.000 row); it is the profit reference because its slots carry prices.
     settings = [CreditRerank(bar(), snapshots, weight=0.0, use_filter=False)]
     settings += [CreditRerank(bar(), snapshots, weight=weight) for weight in WEIGHTS]
-
-    results = []
     for model in settings:
         model.fit(val.history)
-        slots = model.slots(users, K)
-        scored = evaluate(_lists(slots, users), truth)
-        results.append(
-            {
-                "model": model,
-                "scores": score_metrics(scored),
-                "paired": paired_metrics(scored, champion_scored),
-                "simulated": _simulated(slots, users),
-            }
+
+    results: dict[str, list[dict[str, object]]] = {}
+    for target in TARGETS:
+        truth = ground_truth(val, target)
+        users = truth["user_id"].to_list()
+        champion_scored = evaluate(champion.recommend(users, K), truth)
+        reference = None
+        rows = []
+        for model in settings:
+            slots = model.slots(users, K)
+            scored = evaluate(_lists(slots, users), truth)
+            per_user = _realized(slots, truth)
+            if reference is None:
+                reference = per_user
+            rows.append(
+                {
+                    "model": model,
+                    "scores": score_metrics(scored),
+                    "paired": paired_metrics(scored, champion_scored),
+                    "simulated": _shown(slots, users)
+                    | _realized_metrics(per_user, reference),
+                }
+            )
+        results[target] = rows
+
+        print(
+            f"\n{target} target, real outcome: recall@{K};"
+            f" paired = model - {champion.name}"
+        )
+        print(
+            pl.DataFrame(
+                [
+                    {
+                        "model": _short(r["model"].name, champion.name),
+                        "recall_all": r["scores"]["recall_all"],
+                        "recall_returning": r["scores"]["recall_returning"],
+                        "returning_lo": r["scores"]["recall_returning_lo"],
+                        "returning_hi": r["scores"]["recall_returning_hi"],
+                        "paired_returning": r["paired"]["paired_recall_returning"][0],
+                        "paired_lo": r["paired"]["paired_recall_returning"][1],
+                        "paired_hi": r["paired"]["paired_recall_returning"][2],
+                    }
+                    for r in rows
+                ]
+            )
+        )
+        print(f"{target} target, SIMULATED profit (returning users for realized)")
+        print(
+            pl.DataFrame(
+                [
+                    {
+                        "model": _short(r["model"].name, champion.name),
+                        "shown": r["simulated"]["sim_shown_profit"],
+                        "realized": r["simulated"]["sim_realized_profit_returning"],
+                        "lo": r["simulated"]["sim_realized_profit_returning_lo"],
+                        "hi": r["simulated"]["sim_realized_profit_returning_hi"],
+                        "paired": r["simulated"][
+                            "sim_paired_realized_profit_returning"
+                        ],
+                        "paired_lo": r["simulated"][
+                            "sim_paired_realized_profit_returning_lo"
+                        ],
+                        "paired_hi": r["simulated"][
+                            "sim_paired_realized_profit_returning_hi"
+                        ],
+                        "realized_all": r["simulated"]["sim_realized_profit_all"],
+                        "above_line": r["simulated"]["sim_above_line_share"],
+                    }
+                    for r in rows
+                ]
+            )
         )
 
-    print(f"Real outcome: recall@{K}, primary target; paired = model - {champion.name}")
-    real = pl.DataFrame(
-        [
-            {
-                "model": r["model"].name.removeprefix(f"{champion.name}+"),
-                "recall_all": r["scores"]["recall_all"],
-                "recall_returning": r["scores"]["recall_returning"],
-                "returning_lo": r["scores"]["recall_returning_lo"],
-                "returning_hi": r["scores"]["recall_returning_hi"],
-                "paired_all": r["paired"]["paired_recall_all"][0],
-                "paired_returning": r["paired"]["paired_recall_returning"][0],
-                "paired_lo": r["paired"]["paired_recall_returning"][1],
-                "paired_hi": r["paired"]["paired_recall_returning"][2],
-            }
-            for r in results
-        ]
-    )
-    print(real)
-
-    print("\nSIMULATED list quality (stub prices, lines and risk; not client data)")
-    simulated = pl.DataFrame(
-        [
-            {
-                "model": r["model"].name.removeprefix(f"{champion.name}+"),
-                **{
-                    key.removeprefix("sim_"): value
-                    for key, value in r["simulated"].items()
-                },
-            }
-            for r in results
-        ]
-    )
-    print(simulated)
-
     _chart(
-        [
-            {
-                "weight": r["model"].weight,
-                "use_filter": r["model"].use_filter,
-                "recall": r["scores"]["recall_returning"],
-                "profit": r["simulated"]["sim_profit_per_list"],
-            }
-            for r in results
-        ],
+        {
+            target: [
+                {
+                    "weight": r["model"].weight,
+                    "use_filter": r["model"].use_filter,
+                    "recall": r["scores"]["recall_returning"],
+                    "profit": r["simulated"]["sim_realized_profit_returning"],
+                    "profit_lo": r["simulated"]["sim_realized_profit_returning_lo"],
+                    "profit_hi": r["simulated"]["sim_realized_profit_returning_hi"],
+                }
+                for r in rows
+            ]
+            for target, rows in results.items()
+        },
         CHART,
     )
     print(f"\nChart: {CHART.relative_to(ROOT_DIR)}")
@@ -343,25 +445,29 @@ def main() -> None:
     MLRUNS_DIR.mkdir(exist_ok=True)
     mlflow.set_tracking_uri(TRACKING_URI)
     mlflow.set_experiment(EXPERIMENT)
-    for r in results:
-        model = r["model"]
-        with mlflow.start_run(run_name=f"{model.name} | primary"):
-            mlflow.set_tags(
-                {
-                    "fold": "val",
-                    "target": "primary",
-                    "model": model.name,
-                    "role": "rerank",
-                    "simulated": "true",
-                }
-            )
-            mlflow.log_params({"k": K, **model.params()})
-            mlflow.log_metrics(r["scores"])
-            for name, (mean, lo, hi) in r["paired"].items():
-                mlflow.log_metrics({name: mean, f"{name}_lo": lo, f"{name}_hi": hi})
-            mlflow.log_metrics(r["simulated"])
-            mlflow.log_artifact(str(CHART))
-    print(f"Logged {len(results)} runs (role=rerank) to experiment {EXPERIMENT}")
+    for target, rows in results.items():
+        for r in rows:
+            model = r["model"]
+            with mlflow.start_run(run_name=f"{model.name} | {target}"):
+                mlflow.set_tags(
+                    {
+                        "fold": "val",
+                        "target": target,
+                        "model": model.name,
+                        "role": "rerank",
+                        "simulated": "true",
+                    }
+                )
+                mlflow.log_params({"k": K, **model.params()})
+                mlflow.log_metrics(r["scores"])
+                for name, (mean, lo, hi) in r["paired"].items():
+                    mlflow.log_metrics(
+                        {name: mean, f"{name}_lo": lo, f"{name}_hi": hi}
+                    )
+                mlflow.log_metrics(r["simulated"])
+                mlflow.log_artifact(str(CHART))
+    runs = sum(len(rows) for rows in results.values())
+    print(f"Logged {runs} runs (role=rerank) to experiment {EXPERIMENT}")
 
 
 if __name__ == "__main__":
