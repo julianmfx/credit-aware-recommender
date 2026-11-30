@@ -32,10 +32,14 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | Heavy buyers (step 2) | Keep users with >= 100 events in one day who buy (96 users) in training and evaluation; only a robustness check without them | Their purchases are real demand (24% of all transactions) |
 | Split windows (step 2) | train < 2015-08-21 · val < 2015-09-04 · test < 2015-09-18, all at 03:00 UTC | 108 / 14 / 14 days; val and test balanced |
 | Already-seen items (step 2) | Allowed in recommendations | Filtering them would lose 3.5-6.6% of reachable hits for no gain |
+| Comparison rule (steps 4-6) | Paired bootstrap of each challenger against the current champion; the primary target on returning users decides; business target and all users reported alongside | Pairing cancels user difficulty; only returning users can differ between personalized models |
+| Model shapes (steps 5-6) | Each personalized model is scored twice: alone with a 3-day popularity fill, and as the fill after recently viewed | Alone tests "can it replace recently viewed"; as the fill tests "does it beat popularity in the empty slots" |
+| ALS settings (step 6) | Add-to-cart weight 30 (tuned on val from {5, 15, 30}); view 1, transaction 30, 64 factors, regularization 0.01, 15 iterations, seed 42 fixed | Weight 30 best; 5 worse with a paired CI below zero, 15 tied |
+| Champion after step 6 | `recently_viewed+popularity_last_3_days` (primary recall@10: 0.259 returning, 0.046 all, 0.016 new) | Item-item and ALS tie it at best as the fill (-0.009 and -0.004, CIs contain zero) and lose clearly alone |
 
 **Never cut:** temporal split, baselines, bootstrap CIs, leakage test, README.
 **Protected:** credit re-ranking stage.
-**Cut order if behind:** FAISS benchmark -> FastAPI -> item-item cosine.
+**Cut order if behind:** FAISS benchmark -> FastAPI (item-item cosine, previously last on this list, is done).
 
 ## Environment
 
@@ -49,7 +53,8 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 ## How we work
 
 - Explain concepts slowly, with one small worked example traced end to end, before or after code. Answer "why" honestly, including "it's a convention".
-- Give a spec first; keep it short (one idea at a time, a tiny example, what to write, checkpoints). The user may write the code or ask for it.
+- Keep explanations **short**: one idea at a time, one tiny worked example, then what to write and the checkpoints. This is the most important working rule.
+- Give a spec first, in that same short shape. The user may write the code or ask for it.
 - "Add" a file = only write it. Do not run, lint or execute anything that produces results; explain what it does, give the commands and the expected checkpoint numbers. The user runs it and pastes the output.
 - Run modules with `uv run python -m recsys.<module>` from `main/`; tests with `uv run pytest -v`; lint with `uv run ruff check src tests`.
 - Never abbreviate names (`transaction`, not `txn`; `heavy_count`, not `heavy_n`).
