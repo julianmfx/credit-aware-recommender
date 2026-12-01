@@ -1,12 +1,12 @@
 # Credit-aware recommender: project notes
 
-Living document for the one-day study project built to prepare for the client ML Engineer (RecSys) interview. It records the goal, the decisions already made, how to run things, and progress by step.
+Living document for a one-day study project: a credit-aware recommender for a BNPL-style marketplace. It records the goal, the decisions already made, how to run things, and progress by step.
 
 > This is a **study project**, not a production system. Never present it as a recommender shipped to production.
 
 ## Goal
 
-Build a small version of the funnel from the interview's system-design answer, evaluated honestly:
+Build a small version of a typical recommender funnel, evaluated honestly:
 
 ```
 popularity / recently-viewed baselines
@@ -27,8 +27,8 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | Targets | Primary: add-to-cart **or** purchase. Business: purchase only | 90%+ of buyers buy once; purchase-only is too sparse to be the main target |
 | Time boundaries | Cut at 03:00 UTC | The export starts and ends at 03:00 UTC, i.e. midnight in UTC+3 |
 | Position bias / IPS | Documented as not possible | RetailRocket has no impression logs |
-| Kubernetes, LightGBM ranker | Out of scope for the day; interview talking points | Time |
-| MLflow store (step 7) | Local SQLite file `mlruns/mlflow.db`; no tracking server, no Docker, no model registry, no Airflow | One person, one laptop, fixed dataset. Production would use a shared server (Postgres + S3), a registry alias `champion`, and a scheduler; switching is one line (`TRACKING_URI`). Interview talking points |
+| Kubernetes, LightGBM ranker | Out of scope for the day; production talking points | Time |
+| MLflow store (step 7) | Local SQLite file `mlruns/mlflow.db`; no tracking server, no Docker, no model registry, no Airflow | One person, one laptop, fixed dataset. Production would use a shared server (Postgres + S3), a registry alias `champion`, and a scheduler; switching is one line (`TRACKING_URI`). Production talking points |
 | Final test evaluation (decided before step 8; weight fixed after step 8) | Step 9, after every val choice is frozen. Only two models: the champion `recently_viewed+popularity_last_3_days`, and `recently_viewed+popularity_last_3_days+credit_w0.1` (credit filter + profit weight 0.1, chosen on val in step 8 by realized profit). Refit on `test.history`, score the test window once, no changes afterwards. The tied ALS fill is **not** scored on test | Scoring several models on test and keeping the best is tuning on test; with a ±0.01 paired CI, the winner would be noise |
 | Credit re-rank (step 8) | `CreditRerank` on the champion: pool 50, credit-line filter on, profit weight **0.1**; stub: lognormal price per category (median 60, sigma 1), 20 allies with commission 0.05-0.25, tiers 40/30/20/10% with lines 50/150/400/1000 and base risk 0.12/0.07/0.04/0.02, P(default) = base x (1 + price/line), seed 42. The champion gate does not apply | Rule: highest realized profit (profit of real hits, simulated prices), ties broken by recall. w0.1 is highest on both targets and keeps the filter-only recall. 0.25 was first chosen on shown profit, a flawed metric that assumes users buy whatever is shown; replaced on val once realized profit was measured, which the write-up must say. The gate does not apply because the re-rank buys credit safety with recall; it is not trying to win on recall |
 | Realized-profit target (after step 8) | Realized profit should be **greater than $1 per user** (README). Realized profit = among returning users over the last 14 days, the profit the recommendations they received generated per user | Infrastructure, operations and marketing cost about $1 per user (total cost / total users). Break-even on each sale is 0 (expected defaults are already subtracted); $1 is the cost each user must also cover. Model choice stays a paired comparison between models; the target says whether the result pays for itself |
@@ -425,7 +425,7 @@ Checks that held: step-4 rows unchanged; both new models score exactly 0.016 on 
 - **As the fill, it ties and does not win** (-0.009 [-0.019, +0.001]). The chain differs from the bar only in the empty slots after recently viewed, so neighbours fill them slightly worse than 3-day popularity. Likely reasons: neighbours come from all history equally, including items viewed weeks ago, while 3-day popularity tracks current demand (step 4 showed drift); and items sharing one or two users get noisy, high cosine values.
 - The chain's NDCG upper bound (-0.000) is within 0.001 of zero; not rerun with 10,000 resamples because recall decides and its point estimate is negative either way.
 - **The bar stays at 0.259.** No tuning of minimum support or recency weighting: closing a -0.009 gap enough for a CI that excludes zero is unlikely, and item-item is first on the cut list.
-- Interview talking point: in sparse, session-driven data, "what they viewed" plus "what is trending now" beats a neighbourhood model for the top 10. Item-item fits a "similar items" widget on a product page, or as one candidate source for a ranker.
+- Talking point: in sparse, session-driven data, "what they viewed" plus "what is trending now" beats a neighbourhood model for the top 10. Item-item fits a "similar items" widget on a product page, or as one candidate source for a ranker.
 
 ### Tests (`uv run pytest -v`: 47 passed)
 
@@ -501,7 +501,7 @@ Same 90 flagged users, 9 graded per target. ALS recall on returning users: prima
 - **ALS is the better personalized model** (beats item-item in both shapes) **but cannot replace recently viewed**: 0.143 vs 0.245. It learns broad taste ("likes this kind of item"), not "the exact item viewed yesterday", and has no notion of recency.
 - **The fill slots leave almost nothing to win.** What each fill adds on top of recently viewed (0.245) on returning users: popularity +0.014, ALS +0.010, item-item +0.005. The fill only matters for returning users with fewer than 10 history items; with 485 users the paired CI is about ±0.01 wide, so the test cannot separate fills this close. A sample-size limit, not proof the models are equal.
 - **The bar stays at 0.259.** Under the step-7 champion gate neither ALS model is promoted: no paired CI excludes zero.
-- Interview talking point: in sparse, session-driven data, collaborative filtering does not beat "re-show what they viewed + what is trending". ALS earns its place by finding items the user has not seen (an evaluation that excludes seen items would favour it), or as features for a ranker (the LightGBM ranker left out of scope).
+- Talking point: in sparse, session-driven data, collaborative filtering does not beat "re-show what they viewed + what is trending". ALS earns its place by finding items the user has not seen (an evaluation that excludes seen items would favour it), or as features for a ranker (the LightGBM ranker left out of scope).
 
 ### Tests (`uv run pytest -v`: 55 passed)
 
@@ -553,7 +553,7 @@ Verdict: `Champion stays: recently_viewed+popularity_last_3_days (0 of 7 challen
 - **"Not promoted" has two meanings**, and the write-up should say which. CI crosses zero (the item-item and ALS fills): a tie we cannot separate with 485 users. CI entirely below zero (e.g. `recently_viewed` alone, -0.014 [-0.024, -0.006]): clearly worse. The gate treats both the same, which is right: only a proven gain promotes.
 - `recently_viewed` alone vs the champion shows the 3-day popularity fill is a real gain for returning users with short histories, not noise.
 - The gate judges the primary target only; the business-target tie (ALS fill +0.003 [-0.008, +0.016]) is logged but does not count.
-- Interview talking point: the gate is a rule in code, so promotion is auditable (every run has params, CIs and the git commit). In production: a shared MLflow server, a registry alias `champion` moved only when the gate passes, and a scheduler (e.g. Airflow) running fit -> track -> gate -> deploy.
+- Talking point: the gate is a rule in code, so promotion is auditable (every run has params, CIs and the git commit). In production: a shared MLflow server, a registry alias `champion` moved only when the gate passes, and a scheduler (e.g. Airflow) running fit -> track -> gate -> deploy.
 
 ### Tests (`uv run pytest -v`: 59 passed; `uv run ruff check src tests`: all checks passed)
 
@@ -614,7 +614,7 @@ All users, recall: champion 0.046 primary / 0.069 business; w0.1 0.035 / 0.045. 
 - **w0 to w0.5 are tied on realized profit** (CIs about ±0.37; hits are sparse); only w1 is clearly worse. w0.1 has the best point estimate on both targets and keeps the filter-only recall, so it dominates w0.25 (lower recall, no more profit).
 - **Against the $1-per-user cost line** (dashed red on the chart): primary, every setting but w1 is above it (1.24-1.31); business, w0.1 / w0.25 / w0.5 sit just above (1.00-1.02), the champion and w0 just below (0.98), w1 far below (0.28). The business CIs (e.g. w0.1: 0.57-1.55) cannot confirm any setting is above $1.
 - **Weight 0.1 chosen** for step 9 by the rule "highest realized profit, ties broken by recall". History, for the write-up: 0.25 was first chosen on shown profit, then replaced on val once realized profit was measured. Changing on val is legitimate; changing after seeing test would not be.
-- Interview talking point: in BNPL the credit line shrinks the catalog a user can buy; the recommender should spend its slots on items the user can finance and the business can afford to finance, and measure profit on real outcomes, not on what is shown. The `RiskModel` interface is where the credit team's real model plugs in.
+- Talking point: in BNPL the credit line shrinks the catalog a user can buy; the recommender should spend its slots on items the user can finance and the business can afford to finance, and measure profit on real outcomes, not on what is shown. The `RiskModel` interface is where the credit team's real model plugs in.
 
 ### Tests (`uv run pytest -v`: 74 passed; `uv run ruff check src tests`: all checks passed)
 
@@ -683,7 +683,7 @@ All users: champion 0.229 primary / 0.337 business, credit 0.259 / 0.347. New us
 - **$1 target: cannot tell for both models on both targets.** Both business means are above $1 (1.23, 1.26), but with 199 returning users the CIs are about ±$0.60 wide. The headline verdict is **cannot tell**.
 - **Val -> test drop in recall (reported, nothing changed).** Champion recall for returning users fell from 0.259 (val) to **0.154** (test) on primary and from 0.313 to 0.213 on business; 0.154 is outside the val CI [0.221, 0.295], so it is not noise. New-user recall did not move (0.016 -> 0.018), so the drop is in what only returning users get: their recently viewed items (and the popularity fill of their shorter lists) found fewer of their targets. Not yet explained; a diagnostic may describe it in the write-up, but no model or setting changes because of it (rule 6). Realized profit moved the other way (business champion 0.977 -> 1.227) because it rests on few hits with simulated prices, so it is noisier.
 - **Rule 5 fired 4 times and changed no verdict**: every 10,000-resample reading agreed with the 1,000-resample one.
-- Interview talking point: the test fold was protected by process, not by promise: rules committed before any test code, a val rehearsal that had to reproduce known numbers, a clean-tree check, and a guard that refuses a second run (even after deleting runs).
+- Talking point: the test fold was protected by process, not by promise: rules committed before any test code, a val rehearsal that had to reproduce known numbers, a clean-tree check, and a guard that refuses a second run (even after deleting runs).
 
 ### Guard and MLflow
 
@@ -736,7 +736,7 @@ Served run: `cfb562117fa94eed8fa8ccd05b341653` (experiment `recsys-serving`, `ro
 
 - **Run 1 -> run 2, the cause found:** unknown users (popularity only) cost the same 23 ms as known users, so the time was a step both paid: `RecentlyViewed.recommend` joined one user against all 1.4M lists on every request (credit paid it twice, via its pool of 50, plus a join of 50 items against ~414k prices). Fix: binary search (`np.searchsorted`) on sorted ids in `RecentlyViewed` and `Pricing.lookup`. A speed change, not a model change: 98 tests pass, the val rehearsal (`recsys.holdout`) reproduces every step-7/8 number exactly, and the example user 730929 gets the same two lists in both runs.
 - **Prediction miss:** "a few ms" was predicted; run 2 shows a ~10 ms floor even for unknown users, so much of the time is outside the model. Champion known-user p99 rose 49.95 -> 51.42 while its p50 fell: a p99 from 1,000 requests rests on its ~10 slowest, so it is noisy.
-- **Not measured (suspects, interview talking points):** `TestClient` without `with` starts a new thread and event loop per request (a real uvicorn server keeps one); FastAPI runs a plain `def` endpoint in a worker thread; Python's garbage collector walks the large in-memory objects (1.4M-user set, long lists) and pauses some requests (long tails). Next diagnostic, if picked up: time the model call alone vs HTTP with one event loop vs HTTP with a new loop per request, deciding first which row the budget is judged on.
+- **Not measured (suspects, talking points):** `TestClient` without `with` starts a new thread and event loop per request (a real uvicorn server keeps one); FastAPI runs a plain `def` endpoint in a worker thread; Python's garbage collector walks the large in-memory objects (1.4M-user set, long lists) and pauses some requests (long tails). Next diagnostic, if picked up: time the model call alone vs HTTP with one event loop vs HTTP with a new loop per request, deciding first which row the budget is judged on.
 
 ### d. Checks
 
@@ -748,7 +748,7 @@ Served run: `cfb562117fa94eed8fa8ccd05b341653` (experiment `recsys-serving`, `ro
 - **The model moved from evaluation to serving unchanged**: parity tests and the val rehearsal prove the served code returns the evaluated lists, so the step-9 numbers can be quoted for the API.
 - **Load vs refit is about process, not speed** here: fit 0.9 s, load 2.0 s. With real data (fits of minutes to hours) loading is also faster.
 - **The first latency fix came from evidence, not a guess** (unknown users as cheap as known ones), and its correctness was proven, not assumed. The remaining floor is unexplained and reported as such.
-- Interview talking point: per-request work should be lookups, not scans; online state (recently viewed) belongs in a feature store updated per event (step 2e: 96.5% of purchased pairs were viewed in the same window), not in a nightly pickle.
+- Talking point: per-request work should be lookups, not scans; online state (recently viewed) belongs in a feature store updated per event (step 2e: 96.5% of purchased pairs were viewed in the same window), not in a nightly pickle.
 
 ### Open items for step 11
 
@@ -769,11 +769,11 @@ CI workflow `.github/workflows/ci.yml` (commit `792b578`). **Status: done.** Fir
 
 - **Why it needs no data:** the tests use the in-code fixture (`tests/conftest.py`) and `tmp_path` MLflow stores, never `data/` or `mlruns/`. A test that secretly read real data would pass on the laptop and fail in CI; that is the point of the clean machine.
 - **Local equivalent** (the same commands): `uv sync --locked`, `uv run ruff check src tests`, `uv run pytest -v` (98 passed at commit `7d155e0`). Closest imitation of a machine with no data: `RECSYS_DATA_DIR=/nonexistent uv run pytest -q`.
-- Interview talking point: CI turns "passes on my laptop" into "passes from a clean install of the locked versions"; in production the same pipeline would also build the serving image and run the parity tests before a deploy.
+- Talking point: CI turns "passes on my laptop" into "passes from a clean install of the locked versions"; in production the same pipeline would also build the serving image and run the parity tests before a deploy.
 
 ### Open items for step 12
 
-- README (45 min), the write-up an interviewer reads. Keep the realized-profit definition and the $1 target already there.
+- README (45 min), the write-up a reader sees first. Keep the realized-profit definition and the $1 target already there.
 - Say up front: a **study project**, not a production recommender; prices, credit lines and risk come from a **SIMULATED** stub, never client data.
 - Headline quality = **step 9** (test fold, scored once): primary recall@10 returning 0.154 champion vs 0.119 credit; the credit re-rank costs recall, earns more simulated profit on carts, ties on purchases; $1 target: cannot tell. Report the val -> test drop (0.259 -> 0.154) as unexplained.
 - Process worth showing: temporal split, baselines, paired bootstrap CIs, leakage canary, champion gate, frozen step-9 rules and the run-once guard; the shown-profit mistake (w0.25 -> w0.1 on val) and why realized profit replaced it.
