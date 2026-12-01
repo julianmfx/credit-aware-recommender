@@ -118,7 +118,7 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | Done |
 | 9 | Final test evaluation: champion and champion + credit re-rank (weight 0.1), refit on train + val, scored once | Done |
 | 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | Done |
-| 11 | CI: ruff and pytest on the fixture | Workflow written; first CI run pending a push (no remote yet) |
+| 11 | CI: ruff and pytest on the fixture | Done (first run green on GitHub) |
 | 12 | README (45 min) | Done |
 | — | FAISS benchmark (exact vs. HNSW vs. IVF) | Only if time is left |
 
@@ -753,11 +753,11 @@ Served run: `cfb562117fa94eed8fa8ccd05b341653` (experiment `recsys-serving`, `ro
 ### Open items for step 11
 
 - GitHub Actions workflow `.github/workflows/ci.yml`: checkout, uv with Python 3.14, `uv sync --locked`, `uv run ruff check src tests`, `uv run pytest -v`. Tests need no real data (in-code fixture, `tmp_path` stores).
-- The repo has **no git remote** yet; the workflow runs only once pushed to GitHub.
+- The repo had no git remote yet when the workflow was written.
 
 ## Step 11 results
 
-CI workflow `.github/workflows/ci.yml` (commit `792b578`). **Status: written, not yet run**: the repo has no GitHub remote, so no CI run exists.
+CI workflow `.github/workflows/ci.yml` (commit `792b578`). **Status: done.** First run on GitHub (run `46708997297`, commit `433308d`, 31 s): CPython 3.14.4, 102 packages from `uv.lock`, ruff `All checks passed!`, pytest **98 passed** in 12.3 s on a machine with no data.
 
 | Step | What it does |
 |---|---|
@@ -769,7 +769,6 @@ CI workflow `.github/workflows/ci.yml` (commit `792b578`). **Status: written, no
 
 - **Why it needs no data:** the tests use the in-code fixture (`tests/conftest.py`) and `tmp_path` MLflow stores, never `data/` or `mlruns/`. A test that secretly read real data would pass on the laptop and fail in CI; that is the point of the clean machine.
 - **Local equivalent** (the same commands): `uv sync --locked`, `uv run ruff check src tests`, `uv run pytest -v` (98 passed at commit `7d155e0`). Closest imitation of a machine with no data: `RECSYS_DATA_DIR=/nonexistent uv run pytest -q`.
-- **Expected first run:** green, 98 passed, ruff clean. To confirm on the first push; until then step 11 is not Done.
 - Interview talking point: CI turns "passes on my laptop" into "passes from a clean install of the locked versions"; in production the same pipeline would also build the serving image and run the parity tests before a deploy.
 
 ### Open items for step 12
@@ -801,4 +800,4 @@ The API was also checked by hand in the browser: user 730929 with `credit=true` 
 
 ## Final status
 
-Steps 1-10 and 12 done; step 11 (CI) written, its first run pending a push. Every "never cut" item is in place (temporal split, baselines, bootstrap CIs, leakage test, README), and so is the protected credit re-rank. Not done, by plan: the FAISS benchmark and the step-10.5 latency diagnostic.
+All 12 steps done; CI green on GitHub (98 tests on a machine with no data). Every "never cut" item is in place (temporal split, baselines, bootstrap CIs, leakage test, README), and so is the protected credit re-rank. Not done, by plan: the FAISS benchmark and the step-10.5 latency diagnostic.

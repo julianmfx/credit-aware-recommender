@@ -131,7 +131,6 @@ In production, a registry alias (`models:/recsys@champion`) would replace the pi
 - **Unexplained val → test drop** in champion recall (0.259 → 0.154).
 - **No impression logs:** position bias (IPS) cannot be corrected, and NDCG's log discount is a convention, not measured.
 - **Batch protocol:** in-window recency (what the user viewed minutes ago) is excluded from evaluation, though it is where most purchases come from.
-- **CI is written but has not run yet.** The repo has no remote.
 
 ## How to run
 
