@@ -119,7 +119,7 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 9 | Final test evaluation: champion and champion + credit re-rank (weight 0.1), refit on train + val, scored once | Done |
 | 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | Done |
 | 11 | CI: ruff and pytest on the fixture | Workflow written; first CI run pending a push (no remote yet) |
-| 12 | README (45 min) | **Next** |
+| 12 | README (45 min) | Done |
 | — | FAISS benchmark (exact vs. HNSW vs. IVF) | Only if time is left |
 
 ## Step 1 results
@@ -780,3 +780,25 @@ CI workflow `.github/workflows/ci.yml` (commit `792b578`). **Status: written, no
 - Process worth showing: temporal split, baselines, paired bootstrap CIs, leakage canary, champion gate, frozen step-9 rules and the run-once guard; the shown-profit mistake (w0.25 -> w0.1 on val) and why realized profit replaced it.
 - Serving: load a pinned MLflow run, parity with the evaluated code, latency over budget in 2 of 4 groups (reported as measured).
 - How to run; out of scope / talking points (registry alias, feature store for recently viewed, no impression logs so no IPS, LightGBM ranker, Kubernetes).
+
+## Step 12 results
+
+`README.md` rewritten (commit `ae2ec15`) around the step-9 results and the author's reflection. It keeps the realized-profit definition and the $1 target, and adds: the study-project and SIMULATED disclaimers up front, the test-fold tables (scores, paired readings, $1 verdict), the formulas for recall, NDCG and realized profit, "What I learned", the evaluation method, serving and latency (over budget in 2 of 4 groups, as measured), limitations (including the unexplained val -> test drop 0.259 -> 0.154), how to run (uvicorn on port 8765: port 8000 was taken by a Windows service on the author's machine), and out-of-scope talking points.
+
+Points of the first reflection corrected against the recorded results before they entered the README:
+
+| Reflection said | Recorded result |
+|---|---|
+| The champion is unbeatable on recall and NDCG | No challenger beat it under the gate; the ALS fill **tied** it (-0.004 [-0.015, +0.006]) |
+| Most of the champion's items could not be paid, a high estimated loss | **35.7%** of its slots were above the user's line; they earn **0**, not a loss; on test its purchase profit ($1.227) and the re-rank's ($1.260) are a paired **tie** |
+| Realized profit > $1 was the optimization metric | $1 is a **pays-for-itself threshold**; the weight was chosen by highest realized profit and models are compared in pairs |
+| Profit includes taxes and infrastructure costs | Profit = price x (commission - P(default)); infrastructure is the $1 threshold |
+| Financial profiles simulated in the database | A separate seeded stub module (`recsys.risk`), never a training feature |
+| The business side did not change recall | Metric definitions did not change; the credit model's recall is **lower** (-0.036 test, returning) |
+| Two user types: all, returning, new | "All" is returning + new pooled; better on all but a tie per segment is a sample-size effect: (199 x 0.033 + 858 x 0.004) / 1,057 = 0.010 |
+
+The API was also checked by hand in the browser: user 730929 with `credit=true` returned exactly the list `latency` printed.
+
+## Final status
+
+Steps 1-10 and 12 done; step 11 (CI) written, its first run pending a push. Every "never cut" item is in place (temporal split, baselines, bootstrap CIs, leakage test, README), and so is the protected credit re-rank. Not done, by plan: the FAISS benchmark and the step-10.5 latency diagnostic.
