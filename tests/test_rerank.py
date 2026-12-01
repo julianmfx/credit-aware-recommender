@@ -9,7 +9,8 @@ import numpy as np
 import polars as pl
 
 from recsys.recommender import Recommender
-from recsys.rerank import SNAPSHOT_SCHEMA, CreditRerank
+from recsys.rerank import SNAPSHOT_SCHEMA, CreditRerank, realized_metrics
+from recsys.split import SEGMENT
 
 BASE_ORDER = [1, 2, 3, 4]
 USERS = [7, 8]
@@ -104,3 +105,33 @@ def test_weight_one_sorts_by_price_times_commission():
     )
     expected = profit.sort("profit", descending=True)["item_id"].to_list()
     assert items_of(model) == [expected] * 2
+
+
+def test_realized_metrics_cover_every_segment():
+    # Users 1, 2 returning; 3, 4 new. Only user 1's profit differs (4 vs 1).
+    def per_user(profits: list[float]) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "user_id": [1, 2, 3, 4],
+                "segment": ["returning", "returning", "new", "new"],
+                "realized_profit": profits,
+            },
+            schema={
+                "user_id": pl.Int64,
+                "segment": SEGMENT,
+                "realized_profit": pl.Float64,
+            },
+        )
+
+    logged = realized_metrics(
+        per_user([4.0, 0.0, 2.0, 0.0]),  # credit model
+        per_user([1.0, 0.0, 2.0, 0.0]),  # champion
+    )
+    assert logged["sim_realized_profit_all"] == 1.5  # (4 + 0 + 2 + 0) / 4
+    assert logged["sim_realized_profit_returning"] == 2.0  # (4 + 0) / 2
+    assert logged["sim_realized_profit_new"] == 1.0  # (2 + 0) / 2
+    assert logged["sim_paired_realized_profit_returning"] == 1.5  # (3 + 0) / 2
+    # New users' lists did not change: the difference is exactly 0, CI included.
+    assert logged["sim_paired_realized_profit_new"] == 0.0
+    assert logged["sim_paired_realized_profit_new_lo"] == 0.0
+    assert logged["sim_paired_realized_profit_new_hi"] == 0.0

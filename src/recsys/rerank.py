@@ -50,6 +50,7 @@ from recsys.split import TARGETS, drop_bots, folds, ground_truth
 from recsys.tracking import (
     EXPERIMENT,
     MLRUNS_DIR,
+    SEGMENTS,
     TRACKING_URI,
     paired_metrics,
     score_metrics,
@@ -76,15 +77,15 @@ SNAPSHOT_SCHEMA = {
 }
 
 
-def _lists(slots: pl.DataFrame, user_ids: Sequence[int]) -> pl.DataFrame:
+def lists(slots: pl.DataFrame, user_ids: Sequence[int]) -> pl.DataFrame:
     """Slots -> ``user_id, items`` in the requested order; users with no slot left out."""
-    lists = slots.group_by("user_id", maintain_order=True).agg(
+    grouped = slots.group_by("user_id", maintain_order=True).agg(
         pl.col("item_id").alias("items")
     )
     requested = pl.DataFrame(
         {"user_id": list(user_ids)}, schema={"user_id": pl.Int64}
     )
-    return requested.join(lists, on="user_id", how="inner", maintain_order="left")
+    return requested.join(grouped, on="user_id", how="inner", maintain_order="left")
 
 
 class CreditRerank:
@@ -175,7 +176,7 @@ class CreditRerank:
         )
 
     def recommend(self, user_ids: Sequence[int], k: int) -> pl.DataFrame:
-        return _lists(self.slots(user_ids, k), user_ids)
+        return lists(self.slots(user_ids, k), user_ids)
 
 
 
@@ -192,7 +193,7 @@ def _shown(slots: pl.DataFrame, user_ids: Sequence[int]) -> dict[str, float]:
 
     shown_profit assumes the user buys what is shown (position-weighted like
     NDCG). It ignores whether the user wants the item, so it overstates
-    profit-heavy lists; ``_realized`` is the decision metric.
+    profit-heavy lists; ``realized`` is the decision metric.
     """
     discount = 1 / (pl.col("position") + 2).log(2)
     per_user = slots.group_by("user_id").agg(
@@ -212,7 +213,7 @@ def _shown(slots: pl.DataFrame, user_ids: Sequence[int]) -> dict[str, float]:
     }
 
 
-def _realized(slots: pl.DataFrame, truth: pl.DataFrame) -> pl.DataFrame:
+def realized(slots: pl.DataFrame, truth: pl.DataFrame) -> pl.DataFrame:
     """Per user: profit of the recommended items the user REALLY carted or bought.
 
     Whether a sale happened is real (the fold's window); its price, commission
@@ -233,12 +234,17 @@ def _realized(slots: pl.DataFrame, truth: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _realized_metrics(
+def realized_metrics(
     per_user: pl.DataFrame, reference: pl.DataFrame
 ) -> dict[str, float]:
-    """Mean realized profit with 95% CI, and paired vs the champion, per segment."""
+    """Mean realized profit with 95% CI, and paired vs the champion, per segment.
+
+    Segments: all, returning, new (``tracking.SEGMENTS``). New users get the
+    popularity fill, filtered by their own credit line and re-ranked; the $1
+    target is judged on returning users only, so ``new`` is reported, not judged.
+    """
     logged = {}
-    for segment in ("all", "returning"):
+    for segment in SEGMENTS:
         mine, theirs = per_user, reference
         if segment != "all":
             mine = mine.filter(pl.col("segment") == segment)
@@ -369,8 +375,8 @@ def main() -> None:
         rows = []
         for model in settings:
             slots = model.slots(users, K)
-            scored = evaluate(_lists(slots, users), truth)
-            per_user = _realized(slots, truth)
+            scored = evaluate(lists(slots, users), truth)
+            per_user = realized(slots, truth)
             if reference is None:
                 reference = per_user
             rows.append(
@@ -379,7 +385,7 @@ def main() -> None:
                     "scores": score_metrics(scored),
                     "paired": paired_metrics(scored, champion_scored),
                     "simulated": _shown(slots, users)
-                    | _realized_metrics(per_user, reference),
+                    | realized_metrics(per_user, reference),
                 }
             )
         results[target] = rows
