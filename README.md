@@ -1,5 +1,7 @@
 # Credit-aware recommender
 
+[![CI](https://github.com/julianmfx/credit-aware-recommender/actions/workflows/ci.yml/badge.svg)](https://github.com/julianmfx/credit-aware-recommender/actions/workflows/ci.yml)
+
 > **A one-day study project, not a production recommender.** Events are real (RetailRocket). **Prices, commissions, credit lines and default risk are SIMULATED** by a seeded stub. They are never client data, and never used as training features.
 
 ## In one paragraph
