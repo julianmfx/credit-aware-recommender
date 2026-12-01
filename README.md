@@ -1,6 +1,6 @@
 # Credit-aware recommender
 
-> **A one-day study project, not a production recommender.** It was built to prepare for an ML Engineer (RecSys) interview at a Buy-Now-Pay-Later (BNPL) marketplace. Events are real (RetailRocket). **Prices, commissions, credit lines and default risk are SIMULATED** by a seeded stub. They are never client data, and never used as training features.
+> **A one-day study project, not a production recommender.** Events are real (RetailRocket). **Prices, commissions, credit lines and default risk are SIMULATED** by a seeded stub. They are never client data, and never used as training features.
 
 ## In one paragraph
 
@@ -62,7 +62,7 @@ $$
 
 **My first hypothesis was wrong.** I suspected heavy buyers (about 90 users with 100+ events in a day who also buy) were carrying the champion. They were not. Removing them from grading moved returning-user recall from 0.259 to 0.264, inside the CI. They scored near zero, plausibly resellers buying items they never viewed.
 
-**Adding the business side changed the question, not the relevance metrics.** Recall and NDCG are defined as before. But a BNPL recommender also has to ask whether the user can finance the item, and whether the business can afford to finance it. So I added a seeded stub: a price and a merchant commission per category, a credit tier per user with a line and a base risk, and P(default) growing with the share of the line an item uses. The stub lives in its own module behind a `RiskModel` interface, where a credit team's real model would plug in. **35.7% of the champion's slots were items the user could not finance.** The credit-line filter removes them. That costs recall (-0.071 on val, -0.036 on test, returning users), because some of those items were really carted. Under the stub, they could never have been BNPL sales.
+**Adding the business side changed the question, not the relevance metrics.** Recall and NDCG are defined as before. But a Buy-Now-Pay-Later (BNPL) recommender also has to ask whether the user can finance the item, and whether the business can afford to finance it. So I added a seeded stub: a price and a merchant commission per category, a credit tier per user with a line and a base risk, and P(default) growing with the share of the line an item uses. The stub lives in its own module behind a `RiskModel` interface, where a credit team's real model would plug in. **35.7% of the champion's slots were items the user could not finance.** The credit-line filter removes them. That costs recall (-0.071 on val, -0.036 on test, returning users), because some of those items were really carted. Under the stub, they could never have been BNPL sales.
 
 **I first optimized the wrong profit.** My first profit metric assumed users buy whatever is shown. It **tripled** from profit weight 0 to 1, while profit on real hits **halved**. Following it would have picked the worst setting. Expected profit is P(buy) × profit, so relevance is half of profit. I switched to *realized* profit (real hits, simulated prices) and re-chose the weight on val: 0.1 instead of 0.25. Changing on val is legitimate. Changing after seeing test would not be.
 
