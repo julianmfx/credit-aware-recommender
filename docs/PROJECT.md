@@ -41,6 +41,9 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | Model shapes (steps 5-6) | Each personalized model is scored twice: alone with a 3-day popularity fill, and as the fill after recently viewed | Alone tests "can it replace recently viewed"; as the fill tests "does it beat popularity in the empty slots" |
 | ALS settings (step 6) | Add-to-cart weight 30 (tuned on val from {5, 15, 30}); view 1, transaction 30, 64 factors, regularization 0.01, 15 iterations, seed 42 fixed | Weight 30 best; 5 worse with a paired CI below zero, 15 tied |
 | Champion after step 7 | `recently_viewed+popularity_last_3_days` (primary recall@10: 0.259 returning, 0.046 all, 0.016 new) | Confirmed by the gate: 0 of 7 challengers promoted. Item-item and ALS tie it at best as the fill (-0.009 and -0.004, CIs contain zero) and lose clearly alone |
+| How the server gets its model (step 10) | **Load, not refit**: `recsys.serve train` fits and logs one `role=serving` run (pickled bundle) in experiment `recsys-serving`; the server loads only the run id pinned in `RECSYS_MODEL_RUN_ID` and never fits | Keeps training and serving apart, every server copy runs the same file, and each run records its commit and data. Fits "no model registry": the pinned run id plays the role of the alias `champion` (production: `models:/recsys@champion`, a one-line change of the load path; MLflow's pyfunc format instead of a plain pickle). A refit would give the same lists here (fixed export, deterministic fit) |
+| Data for the served model (step 10) | Every event up to the end of the export (2015-09-18 03:00 UTC), bots dropped: 2,739,048 events | Evaluation is closed, so no window is left to protect; same logic as the step-9 refit one step further (train -> train + val -> everything). Fresh data matters (3-day popularity drifts, recently viewed needs the latest views). The served fit is never scored itself; step 9 is the estimate of the procedure, and its numbers are the quality to quote |
+| Latency budget (step 10, fixed before measuring) | p99 < 50 ms per request, in-process (`TestClient`, no network), 1,000 timed requests per group after 50 warm-up | A recommender is one call among several while a page loads; 50 ms is a common, simple choice, not a measured requirement |
 
 **Never cut:** temporal split, baselines, bootstrap CIs, leakage test, README.
 **Protected:** credit re-ranking stage.
@@ -77,15 +80,16 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/split.py` | `VAL_START` / `TEST_START` / `END`, `TARGETS`, `SEGMENT`; `drop_bots`, `heavy_buyers` (flag on history only), `Fold` (`history` / `window`), `folds`, `ground_truth`, `cold_item_share` | `uv run python -m recsys.split` (fold checkpoint) |
 | `src/recsys/metrics.py` | `recall_at_k`, `ndcg_at_k` (K = 10), `evaluate` (one row per ground-truth user), `summarize` (means with 95% CIs), `bootstrap_ci`, `paired_bootstrap` | `uv run python -m recsys.metrics` (sanity checkpoint) |
 | `src/recsys/recommender.py` | `Recommender` protocol: `name`, `fit(history)`, `recommend(user_ids, k)` -> `user_id`, `items`, `params()` -> settings keyed `<name>.<argument>`; `WithFallback(primary, fallback)` fills short lists from a second model and merges both parts' params | imported only |
-| `src/recsys/baselines.py` | `Popularity(lookback_days)` (distinct users per item), `RecentlyViewed`; model lists `baselines()`, `bar()` (the champion), `challengers()`; `main()` scores them all on the val fold, pairs each challenger against the bar, and runs the heavy-buyer check (terminal only, no MLflow) | `uv run python -m recsys.baselines` |
+| `src/recsys/baselines.py` | `Popularity(lookback_days)` (distinct users per item), `RecentlyViewed` (lists sorted by user_id, found by binary search since step 10); model lists `baselines()`, `bar()` (the champion), `challengers()`; `main()` scores them all on the val fold, pairs each challenger against the bar, and runs the heavy-buyer check (terminal only, no MLflow) | `uv run python -m recsys.baselines` |
 | `src/recsys/item_item.py` | `ItemItem`: summed cosine over the user's history items, self-similarity removed; sparse, scored per chunk of users without building the item x item matrix | imported only |
 | `src/recsys/als.py` | `ALS(addtocart_weight)`: implicit ALS (`implicit`, CPU), confidence = 1 + summed event weights per pair, seen items allowed; `main()` tunes the add-to-cart weight on the val fold | `uv run python -m recsys.als` |
 | `src/recsys/tracking.py` | MLflow tracking (also used by `rerank`). `promoted(paired)` (the champion gate); `main()` fits every model once and logs one MLflow run per model and target on the val fold (params, recall/NDCG with CIs per segment, paired differences against the champion, `gate` tag), then prints the gate table and verdict; `score_metrics` / `paired_metrics` are reused by `rerank` | `uv run python -m recsys.tracking`; browse with `uv run mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db` (experiment `recsys-val`, Runs tab, not Traces) |
 | `src/recsys/catalog.py` | `build()` keeps the `categoryid` snapshots from `item_properties` -> `data/processed/item_categories.parquet`; `categories_at(snapshots, cutoff)`: latest category strictly before the cutoff (point in time) | `uv run python -m recsys.catalog` (coverage checkpoint) |
-| `src/recsys/risk.py` | SIMULATED stub: `Pricing(categories)` (price, ally, commission per category; median defaults for unknown items), `RiskModel` protocol (`credit_line`, `p_default`), `StubRisk` (tier from a hash of user_id) | `uv run python -m recsys.risk` (SIMULATED summary) |
+| `src/recsys/risk.py` | SIMULATED stub: `Pricing(categories)` (price, ally, commission per category; median defaults for unknown items; `lookup` by binary search since step 10), `RiskModel` protocol (`credit_line`, `p_default`), `StubRisk` (tier from a hash of user_id) | `uv run python -m recsys.risk` (SIMULATED summary) |
 | `src/recsys/rerank.py` | `CreditRerank(base, snapshots, risk, weight, use_filter, pool)`: filter by credit line, score = (1 - w) x position relevance + w x normalized profit; `slots()` shows the numbers behind each slot; `main()` sweeps the weight on the champion for both targets, prints real recall and SIMULATED shown vs realized profit (realized = profit of real hits, with CIs and paired vs the champion), saves `docs/step8_sensitivity.png` (one panel per target), logs `role=rerank` MLflow runs | `uv run python -m recsys.rerank` |
 | `src/recsys/holdout.py` | Step 9, the test fold scored once. `paired_reading`, `target_reading`, `near_threshold` (the frozen rules as code); `main()` fits the champion and the champion + `credit_w0.1` on the fold's history, prints recall/NDCG with CIs per segment, credit - champion paired (recall, NDCG, realized profit) and realized profit vs $1, each with its verdict. `--fold val` (default) is a rehearsal that logs nothing; `--fold test` stops if `recsys-test` already holds a `fold=test` run (deleted runs included) or the git tree is dirty, then scores and logs 4 runs | `uv run python -m recsys.holdout` (val rehearsal); `--fold test` was run once (commit `3a37b91`) and now only prints "already scored" |
-| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py`, `test_tracking.py`, `test_catalog.py`, `test_risk.py`, `test_rerank.py`, `test_holdout.py` | `uv run pytest -v` |
+| `src/recsys/serve.py` | Step 10, serving. `fit_bundle` (champion + `credit_w0.1`, fitted once; the credit model re-ranks the same champion object), `log_bundle` / `load_bundle` (one `role=serving` run in `recsys-serving` with `model.pkl`; loading refuses runs not tagged `role=serving` or not finished), `build_app` (`GET /recommend?user_id&k=10&credit=false`, k 1-50, `user_known`, the SIMULATED note when `credit=true`; `GET /health`), `create_app` (loads the run pinned in `RECSYS_MODEL_RUN_ID`), `latency_summary`. `train` refuses a dirty git tree; `latency` prints p50/p95/p99 for known/unknown users x credit off/on and the verdict vs the budget | `uv run python -m recsys.serve train`, then `export RECSYS_MODEL_RUN_ID=<run id>`; `uv run python -m recsys.serve latency`; serve with `uv run uvicorn recsys.serve:create_app --factory` (docs at `/docs`) |
+| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py`, `test_tracking.py`, `test_catalog.py`, `test_risk.py`, `test_rerank.py`, `test_holdout.py`, `test_serve.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
 
@@ -112,8 +116,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 7 | MLflow tracking and `champion` gate (CI must exclude zero) | Done |
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | Done |
 | 9 | Final test evaluation: champion and champion + credit re-rank (weight 0.1), refit on train + val, scored once | Done |
-| 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | **Next** |
-| 11 | CI: ruff and pytest on the fixture | |
+| 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | Done |
+| 11 | CI: ruff and pytest on the fixture | **Next** |
 | 12 | README (45 min) | |
 | — | FAISS benchmark (exact vs. HNSW vs. IVF) | Only if time is left |
 
@@ -696,3 +700,56 @@ All users: champion 0.229 primary / 0.337 business, credit 0.259 / 0.347. New us
 - FastAPI `/recommend` serving the champion, with the popularity fallback for unknown users; the credit re-rank as an option (`credit=true`), labelled as running on the SIMULATED stub.
 - Latency p50 / p95 / p99; decide refit at startup vs loading from an MLflow registry alias `champion`.
 - The step-9 numbers are the expected quality to quote for the API, not something to retune.
+
+## Step 10 results
+
+Serving (`src/recsys/serve.py`). Study project, not a production recommender. **Expected quality = step 9** (primary recall@10, returning users: 0.154 [0.126, 0.183]); nothing was retuned. Credit responses carry the SIMULATED note.
+
+### a. What changes from offline evaluation to serving
+
+Offline, the model answers once for a known list of graded users and is scored. Serving answers one user at a time, must always answer, and is never graded. So: unknown users get the popularity fallback (offline they were scored 0), the server must return the **same lists as the evaluated code** (parity tests), and time is measured per request.
+
+### b. Train, log, pin, load (`uv run python -m recsys.serve train`)
+
+| Check | Value |
+|---|---|
+| Events fitted (whole export, bots dropped) | 2,739,048 |
+| Known users | 1,407,540 |
+| Fitted through | 2015-09-18 02:59:47 UTC (the last event) |
+| Fit | 0.9 s |
+| Model file | 82.2 MB (run 1, commit `fc6163c`) -> 103.5 MB (run 2, commit `7d155e0`: +21 MB of sorted id arrays, 1.4M users and ~414k items) |
+| Load (download + unpickle) | 2.2 s / 2.0 s, slower than the fit: here loading buys separation and an audit trail, not speed |
+
+Served run: `cfb562117fa94eed8fa8ccd05b341653` (experiment `recsys-serving`, `role=serving`). The run-1 pin `a24033a7...` no longer loads: a pickled model only works with the code that wrote it (the step-10 lookup added an attribute), which is why each run records its commit.
+
+### c. Latency (`uv run python -m recsys.serve latency`), ms per request, in-process
+
+| Group | Run 1 p50 / p95 / p99 | Run 2 p50 / p95 / p99 | Budget (p99 < 50) |
+|---|---|---|---|
+| champion, known users | 22.95 / 37.83 / 49.95 | 18.24 / 35.05 / 51.42 | within -> **over** |
+| credit, known users | 59.84 / 86.01 / 98.19 | 34.68 / 57.89 / 72.43 | over -> **over** |
+| champion, unknown users | 23.44 / 35.14 / 49.06 | 10.40 / 13.90 / 15.20 | within -> within |
+| credit, unknown users | 62.05 / 86.24 / 97.58 | 28.11 / 33.78 / 35.62 | over -> within |
+
+**Verdict: over budget in 2 of 4 groups in both runs.** Reported as measured; step 10 closes here.
+
+- **Run 1 -> run 2, the cause found:** unknown users (popularity only) cost the same 23 ms as known users, so the time was a step both paid: `RecentlyViewed.recommend` joined one user against all 1.4M lists on every request (credit paid it twice, via its pool of 50, plus a join of 50 items against ~414k prices). Fix: binary search (`np.searchsorted`) on sorted ids in `RecentlyViewed` and `Pricing.lookup`. A speed change, not a model change: 98 tests pass, the val rehearsal (`recsys.holdout`) reproduces every step-7/8 number exactly, and the example user 730929 gets the same two lists in both runs.
+- **Prediction miss:** "a few ms" was predicted; run 2 shows a ~10 ms floor even for unknown users, so much of the time is outside the model. Champion known-user p99 rose 49.95 -> 51.42 while its p50 fell: a p99 from 1,000 requests rests on its ~10 slowest, so it is noisy.
+- **Not measured (suspects, interview talking points):** `TestClient` without `with` starts a new thread and event loop per request (a real uvicorn server keeps one); FastAPI runs a plain `def` endpoint in a worker thread; Python's garbage collector walks the large in-memory objects (1.4M-user set, long lists) and pauses some requests (long tails). Next diagnostic, if picked up: time the model call alone vs HTTP with one event loop vs HTTP with a new loop per request, deciding first which row the budget is judged on.
+
+### d. Checks
+
+- `uv run pytest -v`: 98 passed (9 in `test_serve.py`: parity of the champion and credit lists with the offline models, unknown user -> popularity `[11, 12, 10]`, k = 0 / 51 and a missing user -> 422, `/health`, MLflow log -> load round trip with identical lists, a run without `role=serving` refused, no pin -> startup refused, percentiles 50.5 / 95.05 / 99.01). `uv run ruff check src tests`: all checks passed.
+- Warnings from libraries, not project code: Starlette (`httpx` -> `httpx2` for its test client; `TestClient` is imported only inside `latency()`, so `train` and the server never print it) and MLflow (`noload`).
+
+### What it means
+
+- **The model moved from evaluation to serving unchanged**: parity tests and the val rehearsal prove the served code returns the evaluated lists, so the step-9 numbers can be quoted for the API.
+- **Load vs refit is about process, not speed** here: fit 0.9 s, load 2.0 s. With real data (fits of minutes to hours) loading is also faster.
+- **The first latency fix came from evidence, not a guess** (unknown users as cheap as known ones), and its correctness was proven, not assumed. The remaining floor is unexplained and reported as such.
+- Interview talking point: per-request work should be lookups, not scans; online state (recently viewed) belongs in a feature store updated per event (step 2e: 96.5% of purchased pairs were viewed in the same window), not in a nightly pickle.
+
+### Open items for step 11
+
+- GitHub Actions workflow `.github/workflows/ci.yml`: checkout, uv with Python 3.14, `uv sync --locked`, `uv run ruff check src tests`, `uv run pytest -v`. Tests need no real data (in-code fixture, `tmp_path` stores).
+- The repo has **no git remote** yet; the workflow runs only once pushed to GitHub.
