@@ -116,23 +116,31 @@ class Pricing:
         else:
             self.default_price = float(self.by_category["price"].median())
             self.default_commission = float(self.by_category["commission"].median())
+        # Sorted arrays for lookup (one row per item, as categories_at returns).
+        ordered = self.items.sort("item_id")
+        self._item_ids = ordered["item_id"].to_numpy()
+        self._prices = ordered["price"].to_numpy()
+        self._commissions = ordered["commission"].to_numpy()
 
     def lookup(self, item_ids: Sequence[int]) -> pl.DataFrame:
         """``item_id, price, commission``, in the order given.
 
-        Unknown items get the default price and commission.
+        Unknown items get the default price and commission. A binary search
+        over the sorted item ids (step 10, for serving speed) replaces the
+        step-8 join against every priced item; the values are the same.
         """
-        requested = pl.DataFrame(
-            {"item_id": list(item_ids)}, schema={"item_id": pl.Int64}
-        )
-        return requested.join(
-            self.items.select("item_id", "price", "commission"),
-            on="item_id",
-            how="left",
-            maintain_order="left",
-        ).with_columns(
-            pl.col("price").fill_null(self.default_price),
-            pl.col("commission").fill_null(self.default_commission),
+        requested = np.asarray(list(item_ids), dtype=np.int64)
+        price = np.full(requested.size, self.default_price, dtype=np.float64)
+        commission = np.full(requested.size, self.default_commission, dtype=np.float64)
+        if requested.size and self._item_ids.size:
+            positions = np.searchsorted(self._item_ids, requested)
+            positions = np.minimum(positions, self._item_ids.size - 1)  # past the end
+            found = self._item_ids[positions] == requested
+            price[found] = self._prices[positions[found]]
+            commission[found] = self._commissions[positions[found]]
+        return pl.DataFrame(
+            {"item_id": requested, "price": price, "commission": commission},
+            schema={"item_id": pl.Int64, "price": pl.Float64, "commission": pl.Float64},
         )
 
 

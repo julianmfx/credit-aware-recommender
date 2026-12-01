@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from typing import Self
 
+import numpy as np
 import polars as pl
 
 from recsys.als import ALS
@@ -77,6 +78,12 @@ class RecentlyViewed:
     Uses every event type: a cart or a purchase also means the user saw the
     item. Two items touched at the same moment go smaller item_id first.
     Users with no history are left out; ``evaluate`` scores them 0.
+
+    Lookup (step 10, for serving speed; same lists as the step-4 join): the
+    lists are sorted by user_id, so a binary search finds a user's row
+    instead of joining against every user. Example: ids [3, 8, 15];
+    user 15 -> position 2, ids[2] == 15 -> row 2; user 9 -> position 2,
+    ids[2] is 15, not 9 -> left out.
     """
 
     name = "recently_viewed"
@@ -91,15 +98,24 @@ class RecentlyViewed:
             .sort(["user_id", "last_seen", "item_id"], descending=[False, True, False])
             .group_by("user_id", maintain_order=True)
             .agg(pl.col("item_id").alias("items"))
+            .sort("user_id")  # already in this order; explicit for the search
         )
+        self._user_ids = self.lists["user_id"].to_numpy()
         return self
 
     def recommend(self, user_ids: Sequence[int], k: int) -> pl.DataFrame:
-        requested = pl.DataFrame(
-            {"user_id": list(user_ids)}, schema={"user_id": pl.Int64}
-        )
-        return requested.join(self.lists, on="user_id", how="inner").select(
-            "user_id", pl.col("items").list.head(k)
+        requested = np.asarray(list(user_ids), dtype=np.int64)
+        if requested.size == 0 or self._user_ids.size == 0:
+            return pl.DataFrame(
+                schema={"user_id": pl.Int64, "items": pl.List(pl.Int64)}
+            )
+        positions = np.searchsorted(self._user_ids, requested)
+        positions = np.minimum(positions, self._user_ids.size - 1)  # past the end
+        found = self._user_ids[positions] == requested
+        # Rows in the requested order; unknown users are left out.
+        return self.lists.select(
+            pl.col("user_id").gather(positions[found]),
+            pl.col("items").gather(positions[found]).list.head(k),
         )
 
 
