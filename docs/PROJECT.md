@@ -621,3 +621,16 @@ All users, recall: champion 0.046 primary / 0.069 business; w0.1 0.035 / 0.045. 
 
 - Final test evaluation, scored once: refit the champion and `recently_viewed+popularity_last_3_days+credit_w0.1` on `test.history` (train + val), score the test window, both targets, all segments, with CIs: recall and NDCG, the credit model paired against the champion, and realized profit (SIMULATED, labelled) against the $1-per-user target. Categories point in time at the test cutoff.
 - No tuning or model changes after looking at test. Log the runs to MLflow with `fold=test`.
+
+## Step 9 rules (frozen before the test run)
+
+Written and committed before any step-9 code exists and before any test-fold number is seen, so no reading can be fitted to the result (pre-registration). Every reading below is a rule applied as written; none is argued after the fact.
+
+| # | Rule | Value |
+|---|---|---|
+| 1 | Models scored on test | Only the champion `recently_viewed+popularity_last_3_days` and `recently_viewed+popularity_last_3_days+credit_w0.1` (pool 50, credit-line filter on, profit weight 0.1), both refit on `test.history` (train + val). No other model or setting is scored on the test fold |
+| 2 | Paired reading (credit - champion), recall, NDCG and realized profit, per target and segment | **better** if the 95% CI lower bound > 0; **worse** if the upper bound < 0; otherwise **tie** (a bound exactly at 0 is a tie). Reported, not a gate: the champion gate does not apply to the re-rank (step 8) |
+| 3 | $1 reading (realized profit per user, returning users, SIMULATED prices) | **above** if the 95% CI lower bound > 1; **below** if the upper bound < 1; otherwise **cannot tell** (a bound exactly at 1 is cannot tell) |
+| 4 | Headline target for the $1 verdict | **Business** (purchases): a cart is not a sale (32.6% of add-to-carts become purchases). The primary target is reported alongside, never as the headline |
+| 5 | Bound near a threshold | A CI bound within 0.001 of its threshold (0 for paired, 1 for the $1 reading) is recomputed with 10,000 resamples **in the same run**, and both are reported. Never a second run on the test fold |
+| 6 | After the test run | No tuning, no model or setting changes, no rerun to "fix" a number. Results are reported as they come out, including unfavourable ones |
