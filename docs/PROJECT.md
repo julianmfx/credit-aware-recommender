@@ -84,7 +84,8 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/catalog.py` | `build()` keeps the `categoryid` snapshots from `item_properties` -> `data/processed/item_categories.parquet`; `categories_at(snapshots, cutoff)`: latest category strictly before the cutoff (point in time) | `uv run python -m recsys.catalog` (coverage checkpoint) |
 | `src/recsys/risk.py` | SIMULATED stub: `Pricing(categories)` (price, ally, commission per category; median defaults for unknown items), `RiskModel` protocol (`credit_line`, `p_default`), `StubRisk` (tier from a hash of user_id) | `uv run python -m recsys.risk` (SIMULATED summary) |
 | `src/recsys/rerank.py` | `CreditRerank(base, snapshots, risk, weight, use_filter, pool)`: filter by credit line, score = (1 - w) x position relevance + w x normalized profit; `slots()` shows the numbers behind each slot; `main()` sweeps the weight on the champion for both targets, prints real recall and SIMULATED shown vs realized profit (realized = profit of real hits, with CIs and paired vs the champion), saves `docs/step8_sensitivity.png` (one panel per target), logs `role=rerank` MLflow runs | `uv run python -m recsys.rerank` |
-| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py`, `test_tracking.py`, `test_catalog.py`, `test_risk.py`, `test_rerank.py` | `uv run pytest -v` |
+| `src/recsys/holdout.py` | Step 9, the test fold scored once. `paired_reading`, `target_reading`, `near_threshold` (the frozen rules as code); `main()` fits the champion and the champion + `credit_w0.1` on the fold's history, prints recall/NDCG with CIs per segment, credit - champion paired (recall, NDCG, realized profit) and realized profit vs $1, each with its verdict. `--fold val` (default) is a rehearsal that logs nothing; `--fold test` stops if `recsys-test` already holds a `fold=test` run (deleted runs included) or the git tree is dirty, then scores and logs 4 runs | `uv run python -m recsys.holdout` (val rehearsal); `--fold test` was run once (commit `3a37b91`) and now only prints "already scored" |
+| `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py`, `test_tracking.py`, `test_catalog.py`, `test_risk.py`, `test_rerank.py`, `test_holdout.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
 
@@ -110,8 +111,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 6 | ALS with per-event weights | Done |
 | 7 | MLflow tracking and `champion` gate (CI must exclude zero) | Done |
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | Done |
-| 9 | Final test evaluation: champion and champion + credit re-rank (weight 0.1), refit on train + val, scored once | **Next** |
-| 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | |
+| 9 | Final test evaluation: champion and champion + credit re-rank (weight 0.1), refit on train + val, scored once | Done |
+| 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | **Next** |
 | 11 | CI: ruff and pytest on the fixture | |
 | 12 | README (45 min) | |
 | — | FAISS benchmark (exact vs. HNSW vs. IVF) | Only if time is left |
@@ -634,3 +635,64 @@ Written and committed before any step-9 code exists and before any test-fold num
 | 4 | Headline target for the $1 verdict | **Business** (purchases): a cart is not a sale (32.6% of add-to-carts become purchases). The primary target is reported alongside, never as the headline |
 | 5 | Bound near a threshold | A CI bound within 0.001 of its threshold (0 for paired, 1 for the $1 reading) is recomputed with 10,000 resamples **in the same run**, and both are reported. **The 10,000-resample reading is the verdict** (clarified on val in step 9.4, before any test number: the rule said "both are reported" but not which decides). Never a second run on the test fold |
 | 6 | After the test run | No tuning, no model or setting changes, no rerun to "fix" a number. Results are reported as they come out, including unfavourable ones |
+
+## Step 9 results
+
+The test fold, scored **once** (`uv run python -m recsys.holdout --fold test`, commit `3a37b91`), read only by the frozen rules above. **Recall, NDCG and hits are real events; prices, credit lines and risk are SIMULATED** (`recsys.risk`), so realized profit is "under the stub".
+
+Setup: both models refit on `test.history` (before 2015-09-04 03:00 UTC, 2,494,285 events); categories from the latest snapshot before 2015-09-04 02:59:59 UTC (the last history event), 413,744 items. Graded users match step 3: primary 3,647 (516 returning, 3,131 new), business 1,057 (199 returning, 858 new). Before the test run, `--fold val` reproduced every step-7 and step-8 number (rehearsal, nothing logged).
+
+### a. Recall@10 and NDCG@10, real outcomes, 95% CIs
+
+| Target | Model | Recall returning | Recall all | Recall new | NDCG returning |
+|---|---|---|---|---|---|
+| primary | champion | 0.154 [0.126, 0.183] | 0.037 | 0.018 | 0.135 [0.110, 0.161] |
+| primary | credit_w0.1 | 0.119 [0.092, 0.145] | 0.029 | 0.014 | 0.100 [0.077, 0.123] |
+| business | champion | 0.213 [0.161, 0.270] | 0.055 | 0.018 | 0.189 [0.144, 0.238] |
+| business | credit_w0.1 | 0.164 [0.117, 0.213] | 0.045 | 0.017 | 0.142 [0.101, 0.187] |
+
+### b. Paired credit_w0.1 - champion (rule 2)
+
+| Target | Metric | Returning | All | New |
+|---|---|---|---|---|
+| primary | recall | -0.036 [-0.054, -0.018] **worse** | -0.008 **worse** | -0.003 [-0.007, -0.000] **worse** (rule 5 fired; same at 10,000) |
+| primary | NDCG | -0.035 [-0.051, -0.019] **worse** | -0.006 **worse** | -0.001 **tie** (rule 5 fired) |
+| primary | realized profit (SIM) | **+0.089 [0.011, 0.212] better** | +0.030 [0.011, 0.052] **better** | +0.020 [0.005, 0.039] **better** |
+| business | recall | -0.049 [-0.083, -0.015] **worse** | -0.010 **worse** | -0.002 **tie** |
+| business | NDCG | -0.047 [-0.077, -0.018] **worse** | -0.009 **worse** | -0.001 **tie** |
+| business | realized profit (SIM) | +0.033 [-0.000, 0.098] **tie** (rule 5 fired; [-0.000, 0.094] at 10,000) | +0.010 [0.001, 0.022] **better** | +0.004 [0.000, 0.010] **tie** (rule 5 fired) |
+
+### c. Realized profit per user vs $1, returning users, SIMULATED (rule 3)
+
+| Target | Champion | credit_w0.1 |
+|---|---|---|
+| primary | 1.046 [0.713, 1.407] cannot tell | 1.135 [0.780, 1.516] cannot tell |
+| **business (headline, rule 4)** | **1.227 [0.637, 1.820] cannot tell** | **1.260 [0.680, 1.842] cannot tell** |
+
+All users: champion 0.229 primary / 0.337 business, credit 0.259 / 0.347. New users: 0.095-0.135.
+
+### What it means
+
+- **The credit filter's recall cost is confirmed on test**: worse on recall and NDCG for returning users on both targets (-0.036 primary, -0.049 business), about half the val cost (-0.071 / -0.111).
+- **Profit: proven gain on carts, a tie on purchases.** Primary: +$0.089 per returning user, CI above zero (val was a tie). Business, the headline target: +$0.033 with a lower bound at -0.000, a tie; across all users it is a small proven gain (+$0.010). The honest summary: on test the re-rank costs recall and earns more simulated profit on carts; on purchases the gain is probable but not proven.
+- **$1 target: cannot tell for both models on both targets.** Both business means are above $1 (1.23, 1.26), but with 199 returning users the CIs are about ±$0.60 wide. The headline verdict is **cannot tell**.
+- **Val -> test drop in recall (reported, nothing changed).** Champion recall for returning users fell from 0.259 (val) to **0.154** (test) on primary and from 0.313 to 0.213 on business; 0.154 is outside the val CI [0.221, 0.295], so it is not noise. New-user recall did not move (0.016 -> 0.018), so the drop is in what only returning users get: their recently viewed items (and the popularity fill of their shorter lists) found fewer of their targets. Not yet explained; a diagnostic may describe it in the write-up, but no model or setting changes because of it (rule 6). Realized profit moved the other way (business champion 0.977 -> 1.227) because it rests on few hits with simulated prices, so it is noisier.
+- **Rule 5 fired 4 times and changed no verdict**: every 10,000-resample reading agreed with the 1,000-resample one.
+- Interview talking point: the test fold was protected by process, not by promise: rules committed before any test code, a val rehearsal that had to reproduce known numbers, a clean-tree check, and a guard that refuses a second run (even after deleting runs).
+
+### Guard and MLflow
+
+- A second `--fold test` printed `Test fold already scored: 4 runs in recsys-test (commit 3a37b910665ba00edffe7fddb393ad6cda137ba3); not rescoring.` and no numbers.
+- Experiment `recsys-test`: 4 runs (2 models x 2 targets), tags `fold=test`, `target`, `model`, `role` (`champion` / `credit`), `simulated=true`, `headline` (true on business), `mlflow.source.git.commit`, `git_dirty=false`, and every verdict as `verdict.<metric>`; params `k` plus `model.params()`; metrics with `_lo` / `_hi` (and `_lo_10k` / `_hi_10k` where rule 5 fired). Browse: `uv run mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db`.
+
+### Tests (`uv run pytest -v`: 89 passed; `uv run ruff check src tests`: all checks passed)
+
+- `test_holdout.py` (14): readings at their boundaries (a bound exactly at 0 or 1 is a tie / cannot tell; 0.001 inside is better / above); `near_threshold` on both bounds and both thresholds; the guard on a temporary SQLite store (empty store, a test run found, a val run ignored, a deleted test run still counts); `log_runs` writes 4 runs with the expected tags, params, metrics and verdicts.
+- `test_rerank.py`: `realized_metrics` covers all, returning and new.
+- One warning comes from MLflow's own SQLAlchemy usage (`noload` deprecated), not from project code.
+
+### Open items for step 10
+
+- FastAPI `/recommend` serving the champion, with the popularity fallback for unknown users; the credit re-rank as an option (`credit=true`), labelled as running on the SIMULATED stub.
+- Latency p50 / p95 / p99; decide refit at startup vs loading from an MLflow registry alias `champion`.
+- The step-9 numbers are the expected quality to quote for the API, not something to retune.
