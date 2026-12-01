@@ -1,0 +1,31 @@
+# CI (step 11): ruff and pytest on a fresh machine, for every push and PR.
+#
+# The machine has only the committed code: no data/, no mlruns/, no .env.
+# The tests use the in-code fixture (tests/conftest.py) and tmp_path MLflow
+# stores, so a test that secretly needs real data fails here.
+#
+# Runs once the repo is pushed to GitHub (no remote yet).
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # uv installs the Python version in .python-version (3.14).
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # Exact versions from uv.lock; fails if pyproject.toml and the lock disagree.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check src tests
+
+      - name: Test
+        run: uv run pytest -v
