@@ -53,7 +53,7 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 
 - Repo uses a bare repo + worktrees layout: `recommender-system-container/.bare` and the `main/` worktree. All commands run from `main/`.
 - Python 3.14, managed with `uv`. Package name `recsys`, source in `src/recsys/`.
-- Data lives in `main/data/` (git-ignored). Other worktrees symlink to it: `ln -s ../main/data data`. `RECSYS_DATA_DIR` overrides the location (CI will point it at a fixture).
+- Data lives in `main/data/` (git-ignored). Other worktrees symlink to it: `ln -s ../main/data data`. `RECSYS_DATA_DIR` overrides the location. CI needs no data: the tests never read `data/` (step 11).
 - `.env` (git-ignored) holds `KAGGLE_API_TOKEN`. Only `download.py` loads it; `uv run` and pytest do not.
 - `README.md` holds only the realized-profit definition and its $1 target until step 12; `pyproject.toml` declares it, so the package build fails without it. Step 12 must also say that prices, credit lines and risk come from the stub.
 - CPU: 8 cores x 2 hardware threads = 16 logical CPUs. `ALS.fit` limits OpenBLAS to 1 thread with `threadpoolctl` (implicit already uses all cores; 16 x 16 threads would oversubscribe). The model is created inside the limit because implicit checks the thread count in its constructor.
@@ -89,6 +89,7 @@ Evaluation: temporal split, non-personalized baselines, Recall@K / NDCG@K, boots
 | `src/recsys/rerank.py` | `CreditRerank(base, snapshots, risk, weight, use_filter, pool)`: filter by credit line, score = (1 - w) x position relevance + w x normalized profit; `slots()` shows the numbers behind each slot; `main()` sweeps the weight on the champion for both targets, prints real recall and SIMULATED shown vs realized profit (realized = profit of real hits, with CIs and paired vs the champion), saves `docs/step8_sensitivity.png` (one panel per target), logs `role=rerank` MLflow runs | `uv run python -m recsys.rerank` |
 | `src/recsys/holdout.py` | Step 9, the test fold scored once. `paired_reading`, `target_reading`, `near_threshold` (the frozen rules as code); `main()` fits the champion and the champion + `credit_w0.1` on the fold's history, prints recall/NDCG with CIs per segment, credit - champion paired (recall, NDCG, realized profit) and realized profit vs $1, each with its verdict. `--fold val` (default) is a rehearsal that logs nothing; `--fold test` stops if `recsys-test` already holds a `fold=test` run (deleted runs included) or the git tree is dirty, then scores and logs 4 runs | `uv run python -m recsys.holdout` (val rehearsal); `--fold test` was run once (commit `3a37b91`) and now only prints "already scored" |
 | `src/recsys/serve.py` | Step 10, serving. `fit_bundle` (champion + `credit_w0.1`, fitted once; the credit model re-ranks the same champion object), `log_bundle` / `load_bundle` (one `role=serving` run in `recsys-serving` with `model.pkl`; loading refuses runs not tagged `role=serving` or not finished), `build_app` (`GET /recommend?user_id&k=10&credit=false`, k 1-50, `user_known`, the SIMULATED note when `credit=true`; `GET /health`), `create_app` (loads the run pinned in `RECSYS_MODEL_RUN_ID`), `latency_summary`. `train` refuses a dirty git tree; `latency` prints p50/p95/p99 for known/unknown users x credit off/on and the verdict vs the budget | `uv run python -m recsys.serve train`, then `export RECSYS_MODEL_RUN_ID=<run id>`; `uv run python -m recsys.serve latency`; serve with `uv run uvicorn recsys.serve:create_app --factory` (docs at `/docs`) |
+| `.github/workflows/ci.yml` | Step 11, CI: on every push and pull request, a fresh `ubuntu-latest` machine runs `uv sync --locked`, `uv run ruff check src tests`, `uv run pytest -v`; no data, `.env` or MLflow server | runs on GitHub once the repo is pushed; local equivalent: the same three commands |
 | `tests/` | `conftest.py` (in-code fixture + canary), `test_metrics.py`, `test_split.py`, `test_leakage.py`, `test_item_item.py`, `test_als.py`, `test_tracking.py`, `test_catalog.py`, `test_risk.py`, `test_rerank.py`, `test_holdout.py`, `test_serve.py` | `uv run pytest -v` |
 
 Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>` (uv only runs commands or `.py` paths) and not by file path (breaks relative imports and can shadow the standard library).
@@ -117,8 +118,8 @@ Run modules with `uv run python -m recsys.<module>`, not `uv run recsys.<module>
 | 8 | Re-ranking: `RiskModel` stub, credit-line filter, sensitivity chart | Done |
 | 9 | Final test evaluation: champion and champion + credit re-rank (weight 0.1), refit on train + val, scored once | Done |
 | 10 | FastAPI and latency (p50/p95/p99); decide refit-at-startup vs. MLflow registry alias `champion` | Done |
-| 11 | CI: ruff and pytest on the fixture | **Next** |
-| 12 | README (45 min) | |
+| 11 | CI: ruff and pytest on the fixture | Workflow written; first CI run pending a push (no remote yet) |
+| 12 | README (45 min) | **Next** |
 | — | FAISS benchmark (exact vs. HNSW vs. IVF) | Only if time is left |
 
 ## Step 1 results
@@ -753,3 +754,29 @@ Served run: `cfb562117fa94eed8fa8ccd05b341653` (experiment `recsys-serving`, `ro
 
 - GitHub Actions workflow `.github/workflows/ci.yml`: checkout, uv with Python 3.14, `uv sync --locked`, `uv run ruff check src tests`, `uv run pytest -v`. Tests need no real data (in-code fixture, `tmp_path` stores).
 - The repo has **no git remote** yet; the workflow runs only once pushed to GitHub.
+
+## Step 11 results
+
+CI workflow `.github/workflows/ci.yml` (commit `792b578`). **Status: written, not yet run**: the repo has no GitHub remote, so no CI run exists.
+
+| Step | What it does |
+|---|---|
+| `actions/checkout@v4` | The committed code only: no `data/`, `mlruns/` or `.env` (all git-ignored) |
+| `astral-sh/setup-uv@v6` | Installs uv and the Python in `.python-version` (3.14); caches downloads |
+| `uv sync --locked` | Exact versions from `uv.lock`; fails if `pyproject.toml` and the lock disagree |
+| `uv run ruff check src tests` | Lint |
+| `uv run pytest -v` | The 98 tests |
+
+- **Why it needs no data:** the tests use the in-code fixture (`tests/conftest.py`) and `tmp_path` MLflow stores, never `data/` or `mlruns/`. A test that secretly read real data would pass on the laptop and fail in CI; that is the point of the clean machine.
+- **Local equivalent** (the same commands): `uv sync --locked`, `uv run ruff check src tests`, `uv run pytest -v` (98 passed at commit `7d155e0`). Closest imitation of a machine with no data: `RECSYS_DATA_DIR=/nonexistent uv run pytest -q`.
+- **Expected first run:** green, 98 passed, ruff clean. To confirm on the first push; until then step 11 is not Done.
+- Interview talking point: CI turns "passes on my laptop" into "passes from a clean install of the locked versions"; in production the same pipeline would also build the serving image and run the parity tests before a deploy.
+
+### Open items for step 12
+
+- README (45 min), the write-up an interviewer reads. Keep the realized-profit definition and the $1 target already there.
+- Say up front: a **study project**, not a production recommender; prices, credit lines and risk come from a **SIMULATED** stub, never client data.
+- Headline quality = **step 9** (test fold, scored once): primary recall@10 returning 0.154 champion vs 0.119 credit; the credit re-rank costs recall, earns more simulated profit on carts, ties on purchases; $1 target: cannot tell. Report the val -> test drop (0.259 -> 0.154) as unexplained.
+- Process worth showing: temporal split, baselines, paired bootstrap CIs, leakage canary, champion gate, frozen step-9 rules and the run-once guard; the shown-profit mistake (w0.25 -> w0.1 on val) and why realized profit replaced it.
+- Serving: load a pinned MLflow run, parity with the evaluated code, latency over budget in 2 of 4 groups (reported as measured).
+- How to run; out of scope / talking points (registry alias, feature store for recently viewed, no impression logs so no IPS, LightGBM ranker, Kubernetes).
