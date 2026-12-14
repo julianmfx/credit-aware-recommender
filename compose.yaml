@@ -1,0 +1,21 @@
+# One command: IMAGE_COMMIT=$(git rev-parse HEAD) docker compose up --build
+# (or `make docker`). First start downloads the data and fits the model; the
+# volumes keep both, so later starts only serve.
+services:
+  recsys:
+    build:
+      context: .
+      args:
+        IMAGE_COMMIT: ${IMAGE_COMMIT:-}
+    ports:
+      - "8765:8765"
+    env_file:
+      - path: .env          # KAGGLE_API_TOKEN, only needed the first time
+        required: false
+    volumes:
+      - recsys-data:/app/data
+      - recsys-mlruns:/app/mlruns
+
+volumes:
+  recsys-data:
+  recsys-mlruns:

@@ -60,6 +60,7 @@ if TYPE_CHECKING:  # for the type hint only; never imported at run time
 SERVING_EXPERIMENT = "recsys-serving"
 RUN_ID_VARIABLE = "RECSYS_MODEL_RUN_ID"
 MODEL_FILE = "model.pkl"
+IMAGE_COMMIT_VARIABLE = "RECSYS_IMAGE_COMMIT"
 MAX_K = POOL  # the credit re-rank looks at 50 candidates, so k cannot exceed it
 SIMULATED_NOTE = (
     "prices, credit lines and P(default) come from a SIMULATED stub, not client data"
@@ -289,8 +290,20 @@ def _timed_requests(
     return milliseconds
 
 
+def resolve_commit(
+    state: tuple[str, bool], image_commit: str | None
+) -> tuple[str, bool]:
+    """(commit, dirty) to log. A Docker image has no .git, so git cannot answer
+    ("unknown", dirty); then the commit id given at build time is trusted.
+    When git does answer, its answer always wins."""
+    commit, dirty = state
+    if commit == "unknown" and image_commit:
+        return image_commit, False
+    return commit, dirty
+
+
 def train() -> None:
-    commit, dirty = git_state()
+    commit, dirty = resolve_commit(git_state(), os.environ.get(IMAGE_COMMIT_VARIABLE))
     if dirty:  # checked before any data is read
         raise SystemExit(
             "Uncommitted changes: commit first, so the logged commit is the code"

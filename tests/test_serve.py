@@ -33,6 +33,7 @@ from recsys.serve import (
     latency_summary,
     load_bundle,
     log_bundle,
+    resolve_commit,
 )
 
 USERS = [1, 2, 3, 99]  # 99 is unknown
@@ -193,6 +194,17 @@ def test_the_server_refuses_to_start_without_a_pinned_run(monkeypatch):
     monkeypatch.delenv(RUN_ID_VARIABLE, raising=False)
     with pytest.raises(RuntimeError, match=RUN_ID_VARIABLE):
         create_app()
+
+
+def test_an_image_commit_is_trusted_only_when_git_cannot_answer():
+    # No .git (a Docker image): git says ("unknown", dirty); the build-time id is used.
+    assert resolve_commit(("unknown", True), "abc123") == ("abc123", False)
+    # No .git and no id given: still refused.
+    assert resolve_commit(("unknown", True), "") == ("unknown", True)
+    assert resolve_commit(("unknown", True), None) == ("unknown", True)
+    # Git answers: its answer wins, even with an id set (a dirty tree stays dirty).
+    assert resolve_commit(("def456", True), "abc123") == ("def456", True)
+    assert resolve_commit(("def456", False), "abc123") == ("def456", False)
 
 
 def test_latency_summary_on_1_to_100_ms():
