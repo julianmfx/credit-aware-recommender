@@ -8,6 +8,29 @@
 
 A simple rule, "show users what they recently viewed, then fill the empty slots with what is popular in the last 3 days", beat item-item cosine and ALS on recall. A credit-aware re-rank on top of it drops the items a user cannot finance and tilts the order toward profit. On the test fold, scored once, the re-rank **costs recall** (0.154 → 0.119 for returning users) and **earns more simulated profit on carts** (+$0.089 per returning user). On purchases it **ties** (+$0.033, CI touching zero). Whether either model pays for its ~$1-per-user cost **cannot be told** with 199 returning buyers.
 
+## Quick start
+
+**Option 1: Docker (nothing else to install).** Needs [Docker](https://docs.docker.com/get-docker/) and a free [Kaggle API token](https://www.kaggle.com/settings).
+
+```bash
+git clone https://github.com/julianmfx/credit-aware-recommender.git
+cd credit-aware-recommender
+echo "KAGGLE_API_TOKEN=<your token>" > .env
+make docker        # or: IMAGE_COMMIT=$(git rev-parse HEAD) docker compose up --build
+```
+
+The first start downloads the data, fits the model and then serves; this takes a while. Later starts skip both steps and serve in seconds. Open <http://localhost:8765/docs> and try `GET /recommend?user_id=730929&credit=true` (the credit list is SIMULATED).
+
+**Option 2: no data, no Docker.** Needs [uv](https://docs.astral.sh/uv/) and `make`.
+
+```bash
+make setup         # install the locked dependencies
+make check         # ruff + 99 tests, the same as CI; no data needed
+make help          # every other target: data, baselines, rerank, holdout, serve
+```
+
+On Windows without `make`, use WSL, or copy the commands from [How to run](#how-to-run). The test fold is scored once by design, so `make test-fold` refuses to run again in a repo that already scored it.
+
 ## Results (test fold, scored once)
 
 Both models were refit on everything before 2015-09-04 and graded on the next 14 days. The fold was scored once, under rules committed before any test code existed. Recall and NDCG come from real events. Realized profit uses SIMULATED prices. Brackets are 95% bootstrap CIs over users.
