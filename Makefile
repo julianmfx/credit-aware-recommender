@@ -1,4 +1,4 @@
-# Quick re-run of the study project. Run `make help` for the list.
+# Quick re-run of the project. Run `make help` for the list.
 # Needs: make, uv (https://docs.astral.sh/uv/). Python 3.14 is installed by uv.
 # Windows: use WSL, or copy the commands from the README ("How to run").
 
