@@ -10,7 +10,7 @@ PORT ?= 8765
 
 .DEFAULT_GOAL := help
 .PHONY: help setup check lint test data baselines tracking rerank holdout \
-        test-fold serve-train latency serve mlflow-ui docker
+        test-fold serve-train latency serve mlflow-ui docker smoke
 
 help: ## Show this list
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -78,6 +78,9 @@ serve: ## Start the API on port 8765 (needs RECSYS_MODEL_RUN_ID); docs at /docs
 docker: ## Everything in Docker: data, model, API at http://localhost:8765/docs
 	@test -f .env || echo "No .env: the first start needs KAGGLE_API_TOKEN=... in it."
 	IMAGE_COMMIT=$$(git rev-parse HEAD) docker compose up --build
+
+smoke: ## Container smoke test on tiny synthetic data (the CI job; needs Docker)
+	sh docker/smoke.sh
 
 mlflow-ui: ## Browse the logged MLflow runs
 	uv run mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db
