@@ -19,7 +19,7 @@ echo "KAGGLE_API_TOKEN=<your token>" > .env
 make docker        # or: IMAGE_COMMIT=$(git rev-parse HEAD) docker compose up --build
 ```
 
-The first start downloads the data, fits the model and then serves; this takes a while. Later starts skip both steps and serve in seconds. Open <http://localhost:8765/docs> and try `GET /recommend?user_id=730929&credit=true` (the credit list is SIMULATED).
+The first start downloads the data, fits the model and then serves; this takes a while. Later starts skip both steps and serve in seconds. Open <http://localhost:8765/docs> and try `GET /recommend?user_id=730929&credit=true` (the credit list is SIMULATED). `make smoke` runs the container on tiny synthetic data, with no token, and checks the API answers; CI runs the same script on every push.
 
 **Option 2: no data, no Docker.** Needs [uv](https://docs.astral.sh/uv/) and `make`.
 
