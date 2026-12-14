@@ -1,8 +1,8 @@
 # Credit-aware recommender: project notes
 
-Living document for a one-day study project: a credit-aware recommender for a BNPL-style marketplace. It records the goal, the decisions already made, how to run things, and progress by step.
+Living document for a one-day project: a credit-aware recommender for a BNPL-style marketplace. It records the goal, the decisions already made, how to run things, and progress by step.
 
-> This is a **study project**, not a production system. Never present it as a recommender shipped to production.
+> This is **not a production system**. Never present it as a recommender shipped to production.
 
 ## Goal
 
@@ -704,7 +704,7 @@ All users: champion 0.229 primary / 0.337 business, credit 0.259 / 0.347. New us
 
 ## Step 10 results
 
-Serving (`src/recsys/serve.py`). Study project, not a production recommender. **Expected quality = step 9** (primary recall@10, returning users: 0.154 [0.126, 0.183]); nothing was retuned. Credit responses carry the SIMULATED note.
+Serving (`src/recsys/serve.py`). Not a production recommender. **Expected quality = step 9** (primary recall@10, returning users: 0.154 [0.126, 0.183]); nothing was retuned. Credit responses carry the SIMULATED note.
 
 ### a. What changes from offline evaluation to serving
 
@@ -774,7 +774,7 @@ CI workflow `.github/workflows/ci.yml` (commit `792b578`). **Status: done.** Fir
 ### Open items for step 12
 
 - README (45 min), the write-up a reader sees first. Keep the realized-profit definition and the $1 target already there.
-- Say up front: a **study project**, not a production recommender; prices, credit lines and risk come from a **SIMULATED** stub, never client data.
+- Say up front: **not a production recommender**; prices, credit lines and risk come from a **SIMULATED** stub, never client data.
 - Headline quality = **step 9** (test fold, scored once): primary recall@10 returning 0.154 champion vs 0.119 credit; the credit re-rank costs recall, earns more simulated profit on carts, ties on purchases; $1 target: cannot tell. Report the val -> test drop (0.259 -> 0.154) as unexplained.
 - Process worth showing: temporal split, baselines, paired bootstrap CIs, leakage canary, champion gate, frozen step-9 rules and the run-once guard; the shown-profit mistake (w0.25 -> w0.1 on val) and why realized profit replaced it.
 - Serving: load a pinned MLflow run, parity with the evaluated code, latency over budget in 2 of 4 groups (reported as measured).
@@ -782,7 +782,7 @@ CI workflow `.github/workflows/ci.yml` (commit `792b578`). **Status: done.** Fir
 
 ## Step 12 results
 
-`README.md` rewritten (commit `ae2ec15`) around the step-9 results and the author's reflection. It keeps the realized-profit definition and the $1 target, and adds: the study-project and SIMULATED disclaimers up front, the test-fold tables (scores, paired readings, $1 verdict), the formulas for recall, NDCG and realized profit, "What I learned", the evaluation method, serving and latency (over budget in 2 of 4 groups, as measured), limitations (including the unexplained val -> test drop 0.259 -> 0.154), how to run (uvicorn on port 8765: port 8000 was taken by a Windows service on the author's machine), and out-of-scope talking points.
+`README.md` rewritten (commit `ae2ec15`) around the step-9 results and the author's reflection. It keeps the realized-profit definition and the $1 target, and adds: the not-a-production-recommender and SIMULATED disclaimers up front, the test-fold tables (scores, paired readings, $1 verdict), the formulas for recall, NDCG and realized profit, "What I learned", the evaluation method, serving and latency (over budget in 2 of 4 groups, as measured), limitations (including the unexplained val -> test drop 0.259 -> 0.154), how to run (uvicorn on port 8765: port 8000 was taken by a Windows service on the author's machine), and out-of-scope talking points.
 
 Points of the first reflection corrected against the recorded results before they entered the README:
 

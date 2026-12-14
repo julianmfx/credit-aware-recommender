@@ -1,7 +1,7 @@
 [project]
 name = "recsys"
 version = "0.1.0"
-description = "Credit-aware recommender study project on RetailRocket"
+description = "Credit-aware recommender on RetailRocket"
 readme = "README.md"
 authors = [
     { name = "julianmfx", email = "julianmfx@gmail.com" }

@@ -1,6 +1,6 @@
 """Serving the champion over HTTP (step 10): train once, log to MLflow, load, serve.
 
-Study project, not a production recommender. Training and serving are
+Not a production recommender. Training and serving are
 separate: ``train`` fits the models and logs them as a file in an MLflow run;
 the server only loads the run whose id is pinned in RECSYS_MODEL_RUN_ID and
 never fits anything. Nothing changes until the pin changes. (Production: a
@@ -209,8 +209,8 @@ def _items(recommendations: pl.DataFrame) -> list[int]:
 def build_app(bundle: ServingBundle, run_id: str) -> FastAPI:
     """The API around an already fitted bundle; nothing is fitted here."""
     app = FastAPI(
-        title="recsys study API",
-        description="Study project, not a production recommender.",
+        title="recsys API",
+        description="Not a production recommender.",
     )
     app.state.bundle = bundle
     app.state.run_id = run_id
